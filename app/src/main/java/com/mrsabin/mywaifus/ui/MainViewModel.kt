@@ -101,31 +101,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     return@launch
                 }
 
-                val fresh = mutableListOf<Card>()
-                for (card in cards) {
-                    val k = "${source.id}:${card.id}"
-                    if (k in known) break
-                    fresh.add(card)
-                }
-                detail.value =
-                    "Карточек в ленте: ${cards.size}, новых: ${fresh.size}" +
-                        (if (firstRun) " (первый сбор: последние 24 часа)" else "")
-                if (fresh.isEmpty()) {
-                    prefs.lastRefreshAt = System.currentTimeMillis()
-                    return@launch
-                }
-
                 // Быстрый сбор: папки записываем одной обложкой, полный состав
                 // докачивается кнопкой «Догрузить папку». Пост-страницы не открываем.
-                // Дополняем ленту постами из перехваченного JSON сайта
-                // (там бывают страницы, которые DOM не успел отрисовать)
+                // Дополняем ленту постами из перехваченного JSON сайта:
+                // в JSON все посты с датами, DOM отрисовал только часть.
                 val byId = cards.associateBy { it.id }
                 val merged = cards.toMutableList()
                 result.captured.forEach { (key, cap) ->
                     if (byId.containsKey(key)) return@forEach
                     val img = cap.img ?: return@forEach
                     val url = cap.url ?: "https://betterwaifu.com/post/$key"
-                    merged.add(Card(key, img, url, "", "", null))
+                    merged.add(Card(key, img, url, cap.title ?: "", "", null))
                 }
                 // сортируем по дате поста: новые сверху (даты из JSON)
                 val mergedFinal = if (result.captured.isNotEmpty()) {
@@ -135,9 +121,30 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         } ?: 0L
                     }
                 } else merged
+                android.util.Log.i("MyWaifus", "merge: dom=${cards.size} captured=${result.captured.size} merged=${merged.size}")
+
+                // Граница снапшота: до первого известного (в базе или чёрном списке)
+                val fresh = mutableListOf<Card>()
+                for (card in mergedFinal) {
+                    val k = "${source.id}:${card.id}"
+                    if (k in known) break
+                    fresh.add(card)
+                }
+                detail.value =
+                    "Лента: ${mergedFinal.size}, новых: ${fresh.size}" +
+                        (if (firstRun) " (первый сбор)" else "")
+                if (fresh.isEmpty()) {
+                    prefs.lastRefreshAt = System.currentTimeMillis()
+                    saveDebugReport(
+                        source, result, timeline,
+                        extra = "dom=${cards.size} captured=${result.captured.size} merged=${mergedFinal.size} fresh=0",
+                        always = true,
+                    )
+                    return@launch
+                }
 
                 val entities = mutableListOf<ImageEntity>()
-                for (card in mergedFinal) {
+                for (card in fresh) {
                     // дата поста: приоритет — JSON-трафик сайта, fallback — DOM
                     val capturedDate = result.captured[card.id]?.dateMs
                     val postTime = capturedDate
@@ -155,6 +162,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 dao.insertAll(entities)
                 prefs.lastRefreshAt = System.currentTimeMillis()
                 detail.value = "Готово: новых папок ${entities.size}"
+                saveDebugReport(
+                    source, result, timeline,
+                    extra = "dom=${cards.size} captured=${result.captured.size} merged=${mergedFinal.size} " +
+                        "fresh=${fresh.size} inserted=${entities.size} firstRun=$firstRun",
+                    always = true,
+                )
             } catch (e: Exception) {
                 detail.value = "Ошибка обновления: ${e.message}"
             } finally {
@@ -284,11 +297,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Диагностический отчёт: Download/mywaifus_debug.txt + копия в данных приложения. */
-    private fun saveDebugReport(source: com.mrsabin.mywaifus.sources.Source, r: ExploreResult, timeline: List<String>) {
+    private fun saveDebugReport(
+        source: com.mrsabin.mywaifus.sources.Source,
+        r: ExploreResult,
+        timeline: List<String>,
+        extra: String = "",
+        always: Boolean = false,
+    ) {
         runCatching {
             val sb = StringBuilder()
             sb.appendLine("=== MyWaifus debug ${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss").format(java.util.Date())} ===")
             sb.appendLine("exploreUrl: ${source.exploreUrl}")
+            sb.appendLine(extra)
             sb.appendLine("timeline:")
             timeline.forEach { sb.appendLine("  $it") }
             r.debugJson?.let { raw ->
@@ -308,6 +328,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     })
                 }.onFailure { sb.appendLine("debug parse fail: ${it.message}") }
             } ?: sb.appendLine("debugJson: null (карточки были найдены)")
+            sb.appendLine("captured posts: ${r.captured.size}")
+            r.capturedUrls.take(20).forEach { sb.appendLine("api: $it") }
+            r.sampleJson?.let { sb.appendLine("sample: $it") }
             val text = sb.toString()
             // копия в данных приложения (доступна всегда)
             appContext.getExternalFilesDir(null)?.let { d ->

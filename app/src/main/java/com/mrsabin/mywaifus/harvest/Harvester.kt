@@ -33,13 +33,19 @@ data class PostContent(
 /** Результат сбора ленты. */
 data class ExploreResult(
     val cards: List<Card>,
-    val debugJson: String?,   // диагностика, если карточки не нашлись
-    val captured: Map<String, Captured> = emptyMap(),  // данные из JSON-трафика сайта
-    val apiEndpoints: List<String> = emptyList(),
+    val debugJson: String?,
+    val captured: Map<String, Captured> = emptyMap(),
+    val capturedUrls: List<String> = emptyList(),
+    val sampleJson: String? = null,
 )
 
 /** Пост, извлечённый из перехваченного JSON сайта. */
-data class Captured(val dateMs: Long?, val img: String?, val url: String? = null)
+data class Captured(
+    val dateMs: Long?,
+    val img: String?,
+    val url: String? = null,
+    val title: String? = null,
+)
 
 /**
  * «Жнец»: грузит страницы сайта во WebView (челленджи защиты проходятся
@@ -188,24 +194,41 @@ object Harvester {
             val debug = if (maxSeen == 0) evalJs(wv, DEBUG_INFO_JS) else null
             // собрать перехваченное из моста
             val captured = HashMap<String, Captured>()
+            val urls = LinkedHashSet<String>()
+            var sample: String? = null
             capturedRaw.forEach { raw ->
                 runCatching {
                     val o = JSONObject(raw)
+                    o.optJSONArray("urls")?.let { a ->
+                        for (i in 0 until a.length()) urls.add(a.optString(i))
+                    }
                     val arr = o.optJSONArray("items") ?: return@runCatching
+                    if (sample == null && arr.length() > 0) {
+                        sample = arr.optJSONObject(0)?.toString()?.take(1200)
+                    }
                     for (i in 0 until arr.length()) {
                         val it = arr.optJSONObject(i) ?: continue
                         val key = it.optString("key")
-                        if (key.isEmpty()) continue
+                        if (key.isEmpty() || key == "null") continue
                         val d = if (it.isNull("dateMs")) null else it.optLong("dateMs")
                         val img = if (it.isNull("img")) null else it.optString("img")
+                        val cap = Captured(
+                            dateMs = d,
+                            img = img?.takeIf { v -> v.startsWith("http") },
+                            url = it.optString("url").takeIf { v -> v.isNotEmpty() && v != "null" },
+                            title = it.optString("title").takeIf { v -> v.isNotEmpty() && v != "null" },
+                        )
                         val prev = captured[key]
-                        if (prev == null || (d != null && prev.dateMs == null)) {
-                            captured[key] = Captured(d, img ?: prev?.img)
+                        when {
+                            prev == null -> captured[key] = cap
+                            cap.img != null && prev.img == null -> captured[key] = prev.copy(img = cap.img)
+                            cap.title != null && prev.title == null -> captured[key] = prev.copy(title = cap.title)
                         }
                     }
                 }
             }
-            return ExploreResult(parseCards(lastJson), debug, captured, emptyList())
+            android.util.Log.i("MyWaifus", "captured posts: ${'$'}{captured.size}, urls: ${'$'}{urls.take(8)}")
+            return ExploreResult(parseCards(lastJson), debug, captured, urls.toList(), sample)
         } finally {
             wv.destroy()
         }
@@ -248,22 +271,24 @@ object Harvester {
           window.__bwCapture={items:[],urls:[]};
           function findPosts(o, out, depth){
             if (!o || depth>6) return;
-            if (typeof o==='string'){ return; }
             if (Array.isArray(o)){ o.forEach(function(x){findPosts(x,out,depth+1);}); return; }
             if (typeof o!=='object') return;
-            var keys=Object.keys(o);
             var id = o.id || o.postId || o.slug;
-            var looksLikePost = id && (o.createdAt||o.created_at||o.publishedAt||o.date||o.postedAt||o.timestamp||o.published_at);
-            if (looksLikePost){
-              var dateStr = o.createdAt||o.created_at||o.publishedAt||o.date||o.postedAt||o.timestamp||o.published_at;
-              var d=Date.parse(dateStr);
-              if (isNaN(d) && typeof dateStr==='number') d=dateStr;
-              var img = o.imageUrl||o.image||o.thumbnail||o.coverUrl||(o.images&&o.images[0]&&(o.images[0].url||o.images[0]))||null;
-              var url = o.url||o.pageUrl||null;
-              if (!url && o.slug) url=String(o.slug);
-              if (!isNaN(d)) out.push({key:String(id), dateMs:d, img:img?String(img):null, url:url});
+            var dateStr = o.createdAt||o.created_at||o.publishedAt||o.published_at||o.date||o.postedAt||o.timestamp;
+            if (id && dateStr){
+              var d = (typeof dateStr==='number') ? dateStr : Date.parse(dateStr);
+              if (typeof d==='number' && d>0 && d<1e12) d=d*1000;
+              var imgs=[o.imageUrl,o.thumbnailUrl,o.previewUrl,o.coverUrl,o.image,o.thumbnail,o.cover,o.src];
+              if (o.images && o.images[0]) imgs.push(typeof o.images[0]==='string'?o.images[0]:(o.images[0].url||o.images[0].imageUrl));
+              var img=null;
+              for (var i=0;i<imgs.length;i++){
+                if (typeof imgs[i]==='string' && /^https?:\/\//.test(imgs[i])) { img=imgs[i]; break; }
+              }
+              var title=o.title||o.name||o.caption||'';
+              var url=o.url||o.pageUrl||o.postUrl||null;
+              if (!isNaN(d)) out.push({key:String(id), dateMs:d, img:img, title:String(title||''), url:url?url:String(url)});
             }
-            keys.forEach(function(k){ findPosts(o[k], out, depth+1); });
+            Object.keys(o).forEach(function(k){ findPosts(o[k], out, depth+1); });
           }
           function scan(text){
             if (!text || text.length<10) return;
@@ -297,7 +322,10 @@ object Harvester {
     /** Мост для чтения перехваченного из Kotlin. */
     private class CaptureBridge(private val onCapture: (String) -> Unit) {
         @JavascriptInterface
-        fun put(json: String) { onCapture(json) }
+        fun put(json: String) {
+            android.util.Log.i("MyWaifus", "capture ${json.take(400)}")
+            onCapture(json)
+        }
     }
 
     /** Диагностика страницы: почему экстрактор ничего не нашёл. */
