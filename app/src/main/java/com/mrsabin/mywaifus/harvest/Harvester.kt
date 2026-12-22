@@ -61,14 +61,16 @@ object Harvester {
     }
 
     /** Ждать появления карточек (не раньше конца челленджа/гейтов), исполнить JS. */
+    private suspend fun evalJs(wv: WebView, js: String): String =
+        suspendCancellableCoroutine { cont ->
+            wv.evaluateJavascript(js) { r -> cont.resume(r ?: "") }
+        }
     private suspend fun waitAndExtract(wv: WebView, js: String, minItems: Int): String {
         val deadline = System.currentTimeMillis() + PAGE_TIMEOUT_MS
         var result = "null"
         while (System.currentTimeMillis() < deadline) {
             delay(500)
-            result = suspendCancellableCoroutine { cont ->
-                wv.evaluateJavascript(js) { cont.resume(it ?: "null") }
-            }
+            result = evalJs(wv, js)
             val n = runCatching { JSONArray(unquote(result)).length() }.getOrDefault(0)
             if (n >= minItems) return result
         }
@@ -103,18 +105,14 @@ object Harvester {
             var poll = 0
             while (System.currentTimeMillis() < deadline) {
                 poll++
-                val title = suspendCancellableCoroutine { cont ->
-                    wv.evaluateJavascript("document.title") { cont.resume(it ?: "?") }
-                }
+                val title = evalJs(wv, "document.title")
                 wv.evaluateJavascript(gateJs, null)
                 if (poll % 5 == 0) {
                     wv.evaluateJavascript(
                         "window.scrollTo(0, document.body.scrollHeight)", null
                     )
                 }
-                val json = suspendCancellableCoroutine { cont ->
-                    wv.evaluateJavascript(source.exploreJs) { cont.resume(it ?: "[]") }
-                }
+                val json = evalJs(wv, source.exploreJs)
                 val count = runCatching { JSONArray(unquote(json)).length() }.getOrDefault(0)
                 val t = (System.currentTimeMillis() - start) / 1000
                 timeline.add("t=${t}s title=${unquote(title)} cards=$count")
@@ -126,11 +124,7 @@ object Harvester {
                 lastJson = json
                 delay(POLL_MS)
             }
-            val debug = if (!seenAny) {
-                suspendCancellableCoroutine { cont ->
-                    wv.evaluateJavascript(DEBUG_INFO_JS) { cont.resume(it ?: "null") }
-                }
-            } else null
+            val debug = if (!seenAny) evalJs(wv, DEBUG_INFO_JS) else null
             return ExploreResult(parseCards(lastJson), debug)
         } finally {
             wv.destroy()

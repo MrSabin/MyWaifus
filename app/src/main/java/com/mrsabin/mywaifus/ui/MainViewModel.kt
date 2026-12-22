@@ -7,7 +7,9 @@ import com.mrsabin.mywaifus.data.AppDatabase
 import com.mrsabin.mywaifus.data.ImageEntity
 import com.mrsabin.mywaifus.data.Prefs
 import com.mrsabin.mywaifus.data.Status
+import com.mrsabin.mywaifus.harvest.ExploreResult
 import com.mrsabin.mywaifus.harvest.Harvester
+import com.mrsabin.mywaifus.harvest.PostContent
 import com.mrsabin.mywaifus.harvest.PostContent
 import com.mrsabin.mywaifus.sources.SOURCES
 import com.mrsabin.mywaifus.util.Downloader
@@ -231,7 +233,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Диагностический отчёт: Download/mywaifus_debug.txt + копия в данных приложения. */
-    private fun saveDebugReport(source: com.mrsabin.mywaifus.sources.Source, r: Harvester.ExploreResult, timeline: List<String>) {
+    private fun saveDebugReport(source: com.mrsabin.mywaifus.sources.Source, r: ExploreResult, timeline: List<String>) {
         runCatching {
             val sb = StringBuilder()
             sb.appendLine("=== MyWaifus debug ${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss").format(java.util.Date())} ===")
