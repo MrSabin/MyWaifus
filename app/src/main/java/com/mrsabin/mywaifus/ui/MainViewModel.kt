@@ -74,9 +74,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 val source = SOURCES.first()
                 val firstRun = prefs.lastRefreshAt == 0L
-                // окно сбора: первый запуск — сутки, далее — с прошлого обновления (+1ч запас)
-                val windowMin = if (firstRun) 1440L
-                    else (System.currentTimeMillis() - prefs.lastRefreshAt) / 60000 + 60
                 progress.value = 0f
                 detail.value = "Открываю ${source.name}…"
 
