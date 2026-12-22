@@ -28,6 +28,12 @@ data class PostContent(
     val ageMin: Int?,   // возраст поста в минутах, если удалось определить
 )
 
+/** Результат сбора ленты. */
+data class ExploreResult(
+    val cards: List<Card>,
+    val debugJson: String?,   // диагностика, если карточки не нашлись
+)
+
 /**
  * «Жнец»: грузит страницы сайта во WebView (челленджи защиты проходятся
  * честно, как в браузере), затем исполняет JS-экстрактор источника.
@@ -71,16 +77,17 @@ object Harvester {
 
     /**
      * Сбор ленты: после появления карточек ждём стабилизации (SPA дорисовывает
-     * сетку). Максимум MAX_EXPLORE_MS на всё.
+     * сетку). Гейт-клик «Yes» и скролл — на каждой итерации.
+     * Если карточек нет — снимает диагностику страницы (debugJson).
      */
     suspend fun harvestExplore(
         context: Context,
         source: Source,
         onCardsFound: (Int) -> Unit = {},
-    ): List<Card> {
+        timeline: MutableList<String> = mutableListOf(),
+    ): ExploreResult {
         val wv = newWebView(context)
         try {
-            // возрастной гейт 18+: кликаем «Yes», если он есть
             wv.webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView, url: String) {
                     view.evaluateJavascript(gateJs, null)
@@ -91,12 +98,26 @@ object Harvester {
             var lastJson = "[]"
             var stable = 0
             var seenAny = false
-            val deadline = System.currentTimeMillis() + MAX_EXPLORE_MS
+            val start = System.currentTimeMillis()
+            val deadline = start + MAX_EXPLORE_MS
+            var poll = 0
             while (System.currentTimeMillis() < deadline) {
+                poll++
+                val title = suspendCancellableCoroutine { cont ->
+                    wv.evaluateJavascript("document.title") { cont.resume(it ?: "?") }
+                }
+                wv.evaluateJavascript(gateJs, null)
+                if (poll % 5 == 0) {
+                    wv.evaluateJavascript(
+                        "window.scrollTo(0, document.body.scrollHeight)", null
+                    )
+                }
                 val json = suspendCancellableCoroutine { cont ->
                     wv.evaluateJavascript(source.exploreJs) { cont.resume(it ?: "[]") }
                 }
                 val count = runCatching { JSONArray(unquote(json)).length() }.getOrDefault(0)
+                val t = (System.currentTimeMillis() - start) / 1000
+                timeline.add("t=${t}s title=${unquote(title)} cards=$count")
                 if (count > 0) { onCardsFound(count); seenAny = true }
                 if (json == lastJson && count > 0) {
                     stable++
@@ -105,16 +126,12 @@ object Harvester {
                 lastJson = json
                 delay(POLL_MS)
             }
-            if (!seenAny) {
-                // последняя попытка: страница могла не «проснуться»
-                wv.evaluateJavascript(gateJs, null)
-                delay(2500)
-                val json = suspendCancellableCoroutine { cont ->
-                    wv.evaluateJavascript(source.exploreJs) { cont.resume(it ?: "[]") }
+            val debug = if (!seenAny) {
+                suspendCancellableCoroutine { cont ->
+                    wv.evaluateJavascript(DEBUG_INFO_JS) { cont.resume(it ?: "null") }
                 }
-                lastJson = json
-            }
-            return parseCards(lastJson)
+            } else null
+            return ExploreResult(parseCards(lastJson), debug)
         } finally {
             wv.destroy()
         }
@@ -144,6 +161,28 @@ object Harvester {
             if ((els[i].textContent||'').trim().toLowerCase()==='yes'){ els[i].click(); return 'clicked'; }
           }
           return 'none';
+        })()
+    """.trimIndent()
+
+    /** Диагностика страницы: почему экстрактор ничего не нашёл. */
+    private val DEBUG_INFO_JS = """
+        (function(){
+          function clip(s,n){ s=s||''; return s.length>n? s.slice(0,n)+'…' : s; }
+          var imgs=[...document.images].slice(0,12).map(function(i){
+            return clip(i.currentSrc||i.src,110);
+          });
+          return JSON.stringify({
+            url: location.href,
+            title: document.title,
+            readyState: document.readyState,
+            cookieEnabled: navigator.cookieEnabled,
+            cookies: document.cookie,
+            links: document.links.length,
+            postLinks: document.querySelectorAll('a[href*="/post/"]').length,
+            images: document.images.length,
+            bodyText: clip(document.body ? document.body.innerText : '', 700),
+            firstImgs: imgs
+          });
         })()
     """.trimIndent()
 

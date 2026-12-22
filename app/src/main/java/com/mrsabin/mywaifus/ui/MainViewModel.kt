@@ -78,11 +78,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 progress.value = 0f
                 detail.value = "Открываю ${source.name}…"
 
-                val cards = Harvester.harvestExplore(appContext, source) { n ->
+                val timeline = mutableListOf<String>()
+                val result = Harvester.harvestExplore(appContext, source, { n ->
                     detail.value = "Читаю ленту, найдено изображений: $n"
-                }
+                }, timeline)
+                val cards = result.cards
                 if (cards.isEmpty()) {
-                    detail.value = "Лента пуста или недоступна. Попробуйте ещё раз."
+                    detail.value = "Лента пуста или недоступна — отчёт: Download/mywaifus_debug.txt"
+                    saveDebugReport(source, result, timeline)
                     return@launch
                 }
 
@@ -223,6 +226,46 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 detail.value = "Ошибка скачивания: ${e.message}"
             } finally {
                 busy.value = false
+            }
+        }
+    }
+
+    /** Диагностический отчёт: Download/mywaifus_debug.txt + копия в данных приложения. */
+    private fun saveDebugReport(source: com.mrsabin.mywaifus.sources.Source, r: Harvester.ExploreResult, timeline: List<String>) {
+        runCatching {
+            val sb = StringBuilder()
+            sb.appendLine("=== MyWaifus debug ${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss").format(java.util.Date())} ===")
+            sb.appendLine("exploreUrl: ${source.exploreUrl}")
+            sb.appendLine("timeline:")
+            timeline.forEach { sb.appendLine("  $it") }
+            r.debugJson?.let { raw ->
+                runCatching {
+                    val j = if (raw.length >= 2 && raw.first() == '"' && raw.last() == '"')
+                        raw.substring(1, raw.length - 1) else raw
+                    val o = org.json.JSONObject(j)
+                    sb.appendLine("url: ${o.optString("url")}")
+                    sb.appendLine("title: ${o.optString("title")}")
+                    sb.appendLine("readyState: ${o.optString("readyState")}")
+                    sb.appendLine("cookieEnabled: ${o.optBoolean("cookieEnabled")}")
+                    sb.appendLine("cookies: ${o.optString("cookies")}")
+                    sb.appendLine("links: ${o.optInt("links")} postLinks: ${o.optInt("postLinks")} images: ${o.optInt("images")}")
+                    sb.appendLine("bodyText: ${o.optString("bodyText").replace('\n', ' ')}")
+                    sb.appendLine("firstImgs: ${o.optJSONArray("firstImgs")?.joinToString(" | ")}")
+                }.onFailure { sb.appendLine("debug parse fail: ${it.message}") }
+            } ?: sb.appendLine("debugJson: null (карточки были найдены)")
+            val text = sb.toString()
+            // копия в данных приложения (доступна всегда)
+            appContext.getExternalFilesDir(null)?.let { d ->
+                java.io.File(d, "mywaifus_debug.txt").writeText(text)
+            }
+            // копия в общий Download — прочитаем с телефона
+            runCatching {
+                val dl = java.io.File(
+                    android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS),
+                    "mywaifus_debug.txt"
+                )
+                dl.parentFile?.mkdirs()
+                dl.writeText(text)
             }
         }
     }
