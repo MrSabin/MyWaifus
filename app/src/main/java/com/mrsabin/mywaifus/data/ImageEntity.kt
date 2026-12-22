@@ -10,9 +10,13 @@ object Status {
     const val VIEWED = 2   // просмотрено — тег снят
 }
 
+/**
+ * Изображение. Пост-«папка» при сборе записывается одной обложкой;
+ * полный состав подтягивается при просмотре папки (тогда complete=1).
+ */
 @Entity(tableName = "items")
 data class ImageEntity(
-    @PrimaryKey val id: String,      // "betterwaifu:<postId>"
+    @PrimaryKey val id: String,      // "betterwaifu:<postId>" или "betterwaifu:<postId>:<idx>"
     val site: String,
     val postId: String,
     val postUrl: String,
@@ -23,4 +27,5 @@ data class ImageEntity(
     val addedAt: Long = System.currentTimeMillis(),
     val viewedAt: Long = 0,
     val downloaded: Boolean = false,
+    val complete: Boolean = true,    // false = в базе только обложка
 )

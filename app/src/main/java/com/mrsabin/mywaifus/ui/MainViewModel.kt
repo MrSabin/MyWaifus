@@ -31,6 +31,7 @@ data class FolderUi(
     val images: List<ImageEntity>,
     val isNew: Boolean,
     val isUnrated: Boolean,
+    val incomplete: Boolean = false,
 ) {
     val isFolder: Boolean get() = images.size > 1
 }
@@ -100,48 +101,25 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     return@launch
                 }
 
+                // Быстрый сбор: папки записываем одной обложкой, полный состав
+                // докачивается при открытии папки. Пост-страницы не открываем.
+                val windowMin = if (firstRun) 1440L else Long.MAX_VALUE
                 val entities = mutableListOf<ImageEntity>()
-                val total = fresh.size.coerceAtMost(60)
                 var i = 0
-                var stop = false
                 for (card in fresh) {
-                    if (stop || i >= total) break
                     i++
-                    detail.value = "Папка $i/$total: «${card.title.ifEmpty { "без названия" }}»"
-                    val post = runCatching {
-                        Harvester.harvestPost(appContext, source, card.url)
-                    }.getOrDefault(PostContent(emptyList(), null))
-
-                    val ageMin = post.ageMin
-                    if (ageMin != null && ageMin > windowMin) {
-                        // лента отсортирована от новых к старым — дальше идут только старые
-                        stop = true
-                        if (entities.isEmpty() && !firstRun) {
-                            detail.value = "Обновлений нет — проверено карточек: ${cards.size}"
-                            prefs.lastRefreshAt = System.currentTimeMillis()
-                            return@launch
-                        }
-                        break
-                    }
-
-                    val imgs = post.images.ifEmpty { listOf(card.img) }
-                    imgs.forEachIndexed { idx, url ->
-                        val id = if (imgs.size == 1) "${source.id}:${card.id}"
-                        else "${source.id}:${card.id}:$idx"
-                        entities += ImageEntity(
-                            id = id, site = source.id, postId = card.id, postUrl = card.url,
-                            imageUrl = url, title = card.title, author = card.author,
-                        )
-                    }
-                    progress.value = i.toFloat() / total
+                    if (i > 80) break
+                    entities += ImageEntity(
+                        id = "${source.id}:${card.id}",
+                        site = source.id, postId = card.id, postUrl = card.url,
+                        imageUrl = card.img, title = card.title, author = card.author,
+                        complete = false,
+                    )
                 }
-
-                if (entities.isNotEmpty()) {
-                    dao.demoteNew(sessionStart)
-                    dao.insertAll(entities)
-                }
+                dao.demoteNew(sessionStart)
+                dao.insertAll(entities)
                 prefs.lastRefreshAt = System.currentTimeMillis()
-                detail.value = "Готово: добавлено изображений ${entities.size} (папок: $i)"
+                detail.value = "Готово: новых папок ${entities.size}"
             } catch (e: Exception) {
                 detail.value = "Ошибка обновления: ${e.message}"
             } finally {
@@ -154,6 +132,35 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun openFolder(f: FolderUi) {
         viewModelScope.launch { dao.markPostViewed(f.site, f.postId, System.currentTimeMillis()) }
         viewer.value = f
+        ensureComplete(f)
+    }
+
+    /**
+     * Догрузка состава папки (для папок из быстрого сбора — только обложка).
+     * Открывает пост-страницу, извлекает все картинки, дописывает в базу.
+     */
+    fun ensureComplete(f: FolderUi) {
+        if (f.images.firstOrNull()?.complete != false) return
+        viewModelScope.launch {
+            detail.value = "Собираю состав папки «${f.title.ifEmpty { f.postId }}»…"
+            val source = SOURCES.first { it.id == f.site }
+            val post = runCatching {
+                Harvester.harvestPost(appContext, source, f.postUrl)
+            }.getOrDefault(PostContent(emptyList(), null))
+            val imgs = post.images
+            if (imgs.size > 1) {
+                dao.insertAll(imgs.mapIndexed { idx, url ->
+                    ImageEntity(
+                        id = "${f.site}:${f.postId}:$idx",
+                        site = f.site, postId = f.postId, postUrl = f.postUrl,
+                        imageUrl = url, title = f.title, author = f.author,
+                        status = Status.VIEWED, complete = true,
+                    )
+                })
+            }
+            dao.markPostComplete(f.site, f.postId)
+            detail.value = "Состав папки: ${imgs.size} изображений"
+        }
     }
 
     fun closeViewer() {
@@ -291,6 +298,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     images = rows,
                     isNew = hasNew,
                     isUnrated = !hasNew && rows.any { it.status == Status.UNRATED },
+                    incomplete = rows.any { !it.complete },
                 )
             }
             .sortedByDescending { it.images.maxOf { r -> r.addedAt } }

@@ -366,7 +366,7 @@ fun FolderTile(
                 modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
             )
         }
-        // Счётчик папки
+        // Счётчик папки / признак неполной (только обложка)
         if (folder.isFolder && !selectionMode) {
             Row(
                 Modifier
@@ -379,6 +379,17 @@ fun FolderTile(
                 Icon(Icons.Default.Folder, null, tint = Accent, modifier = Modifier.size(12.dp))
                 Text(" ${folder.images.size}", color = TextMain, fontSize = 11.sp)
             }
+        }
+        if (folder.incomplete && !selectionMode) {
+            Text(
+                "📁+",
+                color = TextMain, fontSize = 11.sp,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(8.dp)
+                    .background(Glass, RoundedCornerShape(8.dp))
+                    .padding(horizontal = 7.dp, vertical = 3.dp),
+            )
         }
         // Чекбокс выбора
         if (selectionMode) {
@@ -508,12 +519,18 @@ fun Viewer(vm: MainViewModel, folder: FolderUi) {
                 },
                 modifier = Modifier.weight(1f),
             )
-            if (folder.isFolder) {
+            if (folder.isFolder || folder.incomplete) {
                 ViewerButton(
-                    label = "Вся папка",
+                    label = if (folder.incomplete) "Догрузить папку" else "Вся папка",
                     primary = false,
                     icon = { Icon(Icons.Default.Folder, null, Modifier.size(16.dp), tint = TextMain) },
-                    onClick = { vm.download(listOf(folder)) },
+                    onClick = {
+                        if (folder.incomplete) {
+                            vm.ensureComplete(folder)
+                        } else {
+                            vm.download(listOf(folder))
+                        }
+                    },
                     modifier = Modifier.weight(1f),
                 )
             }

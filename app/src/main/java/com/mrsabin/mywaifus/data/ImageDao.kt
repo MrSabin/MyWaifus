@@ -37,4 +37,10 @@ interface ImageDao {
     /** Убрать из базы всё, что не помечено как новое. */
     @Query("DELETE FROM items WHERE status != 0")
     suspend fun deleteNotNew(): Int
+
+    @Query("SELECT * FROM items WHERE site = :site AND postId = :postId")
+    suspend fun postItems(site: String, postId: String): List<ImageEntity>
+
+    @Query("UPDATE items SET complete = 1 WHERE site = :site AND postId = :postId")
+    suspend fun markPostComplete(site: String, postId: String)
 }
