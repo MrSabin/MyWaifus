@@ -2,8 +2,9 @@ package com.mrsabin.mywaifus.harvest
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.webkit.JavascriptInterface
+import android.graphics.Bitmap
 import android.webkit.WebChromeClient
+import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import com.mrsabin.mywaifus.sources.Source
@@ -33,7 +34,12 @@ data class PostContent(
 data class ExploreResult(
     val cards: List<Card>,
     val debugJson: String?,   // диагностика, если карточки не нашлись
+    val captured: Map<String, Captured> = emptyMap(),  // данные из JSON-трафика сайта
+    val apiEndpoints: List<String> = emptyList(),
 )
+
+/** Пост, извлечённый из перехваченного JSON сайта. */
+data class Captured(val dateMs: Long?, val img: String?)
 
 /**
  * «Жнец»: грузит страницы сайта во WebView (челленджи защиты проходятся
@@ -43,7 +49,7 @@ data class ExploreResult(
 object Harvester {
 
     private const val PAGE_TIMEOUT_MS = 45_000L
-    private const val MAX_EXPLORE_MS = 180_000L
+    private const val MAX_EXPLORE_MS = 240_000L
     private const val POLL_MS = 400L
     private const val SETTLE_POLLS = 8
 
@@ -92,10 +98,17 @@ object Harvester {
         maxCards: Int = 1000,
     ): ExploreResult {
         val wv = newWebView(context)
+        val capturedRaw = java.util.Collections.synchronizedList(mutableListOf<String>())
         try {
+            wv.addJavascriptInterface(
+                CaptureBridge { s -> if (s != null) capturedRaw.add(s) }, "__bwBridge"
+            )
             wv.webViewClient = object : WebViewClient() {
+                override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                    view.evaluateJavascript(hookJs, null)
+                }
                 override fun onPageFinished(view: WebView, url: String) {
-                    view.evaluateJavascript(gateJs, null)
+                    view.evaluateJavascript(hookJs, null)
                 }
             }
             wv.loadUrl(source.exploreUrl, mapOf("Accept-Language" to "en-US,en;q=0.9"))
@@ -150,14 +163,47 @@ object Harvester {
                     break
                 }
                 if (count >= maxCards) { lastJson = json; break }
-                // всё видно: у каждой пост-ссылки есть картинка и счётчик не растёт
-                if (pl > 0 && count >= pl && stable >= 16) { lastJson = json; break }
-                if (stable >= 30 && maxSeen > 0) { lastJson = json; break }
+                // сливаем перехваченный JSON сайта каждые 5 опросов
+                if (poll % 5 == 0) {
+                    evalJs(
+                        wv,
+                        """
+                        (function(){
+                          var c=window.__bwCapture;
+                          if (!c || !c.items || !c.items.length) return '0';
+                          var s=JSON.stringify({items:c.items.slice(0,500),urls:(c.urls||[]).slice(0,50)});
+                          c.items.length=0; c.urls.length=0;
+                          window.__bwBridge.put(s);
+                          return 'ok';
+                        })()
+                        """.trimIndent()
+                    )
+                }
+                if (pl > 0 && count >= pl && stable >= 20) { lastJson = json; break }
                 lastJson = json
                 delay(POLL_MS)
             }
             val debug = if (maxSeen == 0) evalJs(wv, DEBUG_INFO_JS) else null
-            return ExploreResult(parseCards(lastJson), debug)
+            // собрать перехваченное из моста
+            val captured = HashMap<String, Captured>()
+            capturedRaw.forEach { raw ->
+                runCatching {
+                    val o = JSONObject(raw)
+                    val arr = o.optJSONArray("items") ?: return@runCatching
+                    for (i in 0 until arr.length()) {
+                        val it = arr.optJSONObject(i) ?: continue
+                        val key = it.optString("key")
+                        if (key.isEmpty()) continue
+                        val d = if (it.isNull("dateMs")) null else it.optLong("dateMs")
+                        val img = if (it.isNull("img")) null else it.optString("img")
+                        val prev = captured[key]
+                        if (prev == null || (d != null && prev.dateMs == null)) {
+                            captured[key] = Captured(d, img ?: prev?.img)
+                        }
+                    }
+                }
+            }
+            return ExploreResult(parseCards(lastJson), debug, captured, emptyList())
         } finally {
             wv.destroy()
         }
@@ -189,6 +235,65 @@ object Harvester {
           return 'none';
         })()
     """.trimIndent()
+
+    /**
+     * Хук: перехватываем JSON-ответы сайта (fetch + XHR), ищем в них посты
+     * (id, дата, картинки) и складываем в window.__bwCapture.
+     */
+    private val hookJs = """
+        (function(){
+          if (window.__bwHook) return; window.__bwHook=1;
+          window.__bwCapture={items:[],urls:[]};
+          function findPosts(o, out, depth){
+            if (!o || depth>6) return;
+            if (typeof o==='string'){ return; }
+            if (Array.isArray(o)){ o.forEach(function(x){findPosts(x,out,depth+1);}); return; }
+            if (typeof o!=='object') return;
+            var keys=Object.keys(o);
+            var id = o.id || o.postId || o.slug;
+            var looksLikePost = id && (o.createdAt||o.created_at||o.publishedAt||o.date||o.postedAt);
+            if (looksLikePost){
+              var dateStr = o.createdAt||o.created_at||o.publishedAt||o.date||o.postedAt;
+              var d=Date.parse(dateStr);
+              var img = o.imageUrl||o.image||o.thumbnail||o.coverUrl||(o.images&&o.images[0]&&(o.images[0].url||o.images[0]))||null;
+              if (!isNaN(d)) out.push({key:String(id), dateMs:d, img:img?String(img):null});
+            }
+            keys.forEach(function(k){ findPosts(o[k], out, depth+1); });
+          }
+          function scan(text){
+            if (!text || text.length<10) return;
+            if (text.indexOf('{')<0 && text.indexOf('[')<0) return;
+            try {
+              var data=JSON.parse(text);
+              var out=[];
+              findPosts(data,out,0);
+              if (out.length) window.__bwCapture.items=window.__bwCapture.items.concat(out);
+            } catch(e){}
+          }
+          var of=window.fetch;
+          window.fetch=function(){
+            var url=(arguments[0]&&arguments[0].url)||String(arguments[0]||'');
+            if (url) window.__bwCapture.urls.push(String(url));
+            return of.apply(this,arguments).then(function(resp){
+              try { resp.clone().text().then(scan); } catch(e){}
+              return resp;
+            });
+          };
+          var ox=XMLHttpRequest.prototype.open;
+          XMLHttpRequest.prototype.open=function(m,u){
+            this.addEventListener('load',function(){
+              try { scan(this.responseText); } catch(e){}
+            });
+            return ox.apply(this,arguments);
+          };
+        })()
+    """.trimIndent()
+
+    /** Мост для чтения перехваченного из Kotlin. */
+    private class CaptureBridge(private val onCapture: (String) -> Unit) {
+        @JavascriptInterface
+        fun put(json: String) { onCapture(json) }
+    }
 
     /** Диагностика страницы: почему экстрактор ничего не нашёл. */
     private val DEBUG_INFO_JS = """

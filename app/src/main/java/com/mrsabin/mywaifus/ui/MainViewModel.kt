@@ -119,12 +119,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 // докачивается кнопкой «Догрузить папку». Пост-страницы не открываем.
                 val entities = mutableListOf<ImageEntity>()
                 for (card in fresh) {
-                    val postTime = card.ageMin?.let { System.currentTimeMillis() - it * 60_000L }
+                    // дата поста: приоритет — JSON-трафик сайта, fallback — DOM
+                    val capturedDate = result.captured[card.id]?.dateMs
+                    val postTime = capturedDate
+                        ?: card.ageMin?.let { System.currentTimeMillis() - it * 60_000L }
+                        ?: System.currentTimeMillis()
                     entities += ImageEntity(
                         id = "${source.id}:${card.id}",
                         site = source.id, postId = card.id, postUrl = card.url,
                         imageUrl = card.img, title = card.title, author = card.author,
-                        addedAt = postTime ?: System.currentTimeMillis(),
+                        addedAt = postTime,
                         complete = false,
                     )
                 }
