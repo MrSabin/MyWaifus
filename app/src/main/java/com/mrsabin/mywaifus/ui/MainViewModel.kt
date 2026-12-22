@@ -117,8 +117,27 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
                 // Быстрый сбор: папки записываем одной обложкой, полный состав
                 // докачивается кнопкой «Догрузить папку». Пост-страницы не открываем.
+                // Дополняем ленту постами из перехваченного JSON сайта
+                // (там бывают страницы, которые DOM не успел отрисовать)
+                val byId = cards.associateBy { it.id }
+                val merged = cards.toMutableList()
+                result.captured.forEach { (key, cap) ->
+                    if (byId.containsKey(key)) return@forEach
+                    val img = cap.img ?: return@forEach
+                    val url = cap.url ?: "https://betterwaifu.com/post/$key"
+                    merged.add(Card(key, img, url, "", "", null))
+                }
+                // сортируем по дате поста: новые сверху (даты из JSON)
+                val mergedFinal = if (result.captured.isNotEmpty()) {
+                    merged.sortedByDescending { card ->
+                        result.captured[card.id]?.dateMs ?: card.ageMin?.let {
+                            System.currentTimeMillis() - it * 60_000L
+                        } ?: 0L
+                    }
+                } else merged
+
                 val entities = mutableListOf<ImageEntity>()
-                for (card in fresh) {
+                for (card in mergedFinal) {
                     // дата поста: приоритет — JSON-трафик сайта, fallback — DOM
                     val capturedDate = result.captured[card.id]?.dateMs
                     val postTime = capturedDate

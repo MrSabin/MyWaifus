@@ -39,7 +39,7 @@ data class ExploreResult(
 )
 
 /** Пост, извлечённый из перехваченного JSON сайта. */
-data class Captured(val dateMs: Long?, val img: String?)
+data class Captured(val dateMs: Long?, val img: String?, val url: String? = null)
 
 /**
  * «Жнец»: грузит страницы сайта во WebView (челленджи защиты проходятся
@@ -180,6 +180,8 @@ object Harvester {
                     )
                 }
                 if (pl > 0 && count >= pl && stable >= 20) { lastJson = json; break }
+                // лента перестала расти и границы снапшота нет — отдаём что есть
+                if (stable >= 40 && maxSeen > 0) { lastJson = json; break }
                 lastJson = json
                 delay(POLL_MS)
             }
@@ -251,12 +253,15 @@ object Harvester {
             if (typeof o!=='object') return;
             var keys=Object.keys(o);
             var id = o.id || o.postId || o.slug;
-            var looksLikePost = id && (o.createdAt||o.created_at||o.publishedAt||o.date||o.postedAt);
+            var looksLikePost = id && (o.createdAt||o.created_at||o.publishedAt||o.date||o.postedAt||o.timestamp||o.published_at);
             if (looksLikePost){
-              var dateStr = o.createdAt||o.created_at||o.publishedAt||o.date||o.postedAt;
+              var dateStr = o.createdAt||o.created_at||o.publishedAt||o.date||o.postedAt||o.timestamp||o.published_at;
               var d=Date.parse(dateStr);
+              if (isNaN(d) && typeof dateStr==='number') d=dateStr;
               var img = o.imageUrl||o.image||o.thumbnail||o.coverUrl||(o.images&&o.images[0]&&(o.images[0].url||o.images[0]))||null;
-              if (!isNaN(d)) out.push({key:String(id), dateMs:d, img:img?String(img):null});
+              var url = o.url||o.pageUrl||null;
+              if (!url && o.slug) url=String(o.slug);
+              if (!isNaN(d)) out.push({key:String(id), dateMs:d, img:img?String(img):null, url:url});
             }
             keys.forEach(function(k){ findPosts(o[k], out, depth+1); });
           }
