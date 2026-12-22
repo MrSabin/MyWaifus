@@ -10,7 +10,6 @@ import com.mrsabin.mywaifus.data.Status
 import com.mrsabin.mywaifus.harvest.ExploreResult
 import com.mrsabin.mywaifus.harvest.Harvester
 import com.mrsabin.mywaifus.harvest.PostContent
-import com.mrsabin.mywaifus.harvest.PostContent
 import com.mrsabin.mywaifus.sources.SOURCES
 import com.mrsabin.mywaifus.util.Downloader
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -252,7 +251,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     sb.appendLine("cookies: ${o.optString("cookies")}")
                     sb.appendLine("links: ${o.optInt("links")} postLinks: ${o.optInt("postLinks")} images: ${o.optInt("images")}")
                     sb.appendLine("bodyText: ${o.optString("bodyText").replace('\n', ' ')}")
-                    sb.appendLine("firstImgs: ${o.optJSONArray("firstImgs")?.joinToString(" | ")}")
+                    sb.appendLine("firstImgs: " + o.optJSONArray("firstImgs")?.let { arr ->
+                        (0 until arr.length()).mapNotNull { runCatching { arr.getString(it) }.getOrNull() }
+                            .joinToString(" | ")
+                    })
                 }.onFailure { sb.appendLine("debug parse fail: ${it.message}") }
             } ?: sb.appendLine("debugJson: null (карточки были найдены)")
             val text = sb.toString()
