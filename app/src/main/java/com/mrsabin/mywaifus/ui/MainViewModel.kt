@@ -104,7 +104,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         Harvester.harvestExploreDom(appContext, source, knownPostKeys, maxPosts, { n ->
                             detail.value = "Читаю ленту: $n"
                         }, { l -> logs.add(l) })
-                    }.getOrDefault(Harvester.ApiResult(emptyList(), 0, "error", "оба пути не сработали"))
+                    }.getOrDefault(ApiResult(emptyList<ApiPost>(), 0, "error", "оба пути не сработали"))
                 }
 
                 val posts = api.posts
