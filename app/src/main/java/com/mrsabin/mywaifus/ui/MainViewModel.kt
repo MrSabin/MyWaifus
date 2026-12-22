@@ -80,8 +80,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 detail.value = "Открываю ${source.name}…"
 
                 val timeline = mutableListOf<String>()
-                val known = dao.allIds().toSet() + dao.allDismissed().toSet()
-                val knownPostKeys = (dao.allIds() + dao.allDismissed())
+                val knownAll = dao.allIds() + dao.allDismissed()
+                val known = knownAll.toSet()
+                val knownPostKeys = knownAll
                     .mapNotNull {
                         // ключи постов: "site:postId" или "site:postId:idx"
                         val parts = it.split(":")
@@ -100,11 +101,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     return@launch
                 }
 
-                val known = dao.allIds().toSet() + dao.allDismissed().toSet()
-
-                // Лента отсортирована «новые сверху». Берём карточки до первого
-                // уже известного поста — старьё, которое ниже, не трогаем.
-                // Первый запуск: база пуста, поэтому берём всё, что в ленте.
                 val fresh = mutableListOf<Card>()
                 for (card in cards) {
                     val k = "${source.id}:${card.id}"

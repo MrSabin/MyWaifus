@@ -102,6 +102,7 @@ object Harvester {
             var lastJson = "[]"
             var stable = 0
             var maxSeen = 0
+            var count = 0
             val start = System.currentTimeMillis()
             val deadline = start + MAX_EXPLORE_MS
             var poll = 0
