@@ -27,7 +27,6 @@ private const val BW_EXPLORE_JS = """
     var src=im.currentSrc||im.src||'';
     if (src.indexOf('image.betterwaifu.com')<0) return;
     if (src.indexOf('/app/')>=0) return;
-    src=src.replace(/resize:fit:\d+:\d+/, 'resize:fit:1280:0');
     var p=im;
     for (var k=0;k<7 && p;k++,p=p.parentElement){
       var pa=p.querySelectorAll ? p.querySelectorAll('a[href*="/post/"]') : [];

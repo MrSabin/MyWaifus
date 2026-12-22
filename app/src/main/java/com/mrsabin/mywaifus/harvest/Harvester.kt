@@ -44,7 +44,8 @@ object Harvester {
     private const val PAGE_TIMEOUT_MS = 45_000L
     private const val MAX_EXPLORE_MS = 120_000L
     private const val POLL_MS = 400L
-    private const val SETTLE_POLLS = 4
+    private const val SETTLE_POLLS = 8
+    private const val CARD_LIMIT = 120
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun newWebView(context: Context): WebView {
@@ -99,7 +100,7 @@ object Harvester {
 
             var lastJson = "[]"
             var stable = 0
-            var seenAny = false
+            var maxSeen = 0
             val start = System.currentTimeMillis()
             val deadline = start + MAX_EXPLORE_MS
             var poll = 0
@@ -107,7 +108,9 @@ object Harvester {
                 poll++
                 val title = evalJs(wv, "document.title")
                 wv.evaluateJavascript(gateJs, null)
-                if (poll % 5 == 0) {
+                // лента подгружается бесконечным скроллом — крутим вниз,
+                // пока не наберём лимит или не перестанет расти
+                if (maxSeen < CARD_LIMIT) {
                     wv.evaluateJavascript(
                         "window.scrollTo(0, document.body.scrollHeight)", null
                     )
@@ -116,15 +119,19 @@ object Harvester {
                 val count = runCatching { JSONArray(unquote(json)).length() }.getOrDefault(0)
                 val t = (System.currentTimeMillis() - start) / 1000
                 timeline.add("t=${t}s title=${unquote(title)} cards=$count")
-                if (count > 0) { onCardsFound(count); seenAny = true }
-                if (json == lastJson && count > 0) {
+                if (count > maxSeen) {
+                    maxSeen = count
+                    onCardsFound(count)
+                    stable = 0
+                } else {
                     stable++
-                    if (stable >= SETTLE_POLLS) { lastJson = json; break }
-                } else stable = 0
+                }
+                if (count >= CARD_LIMIT) { lastJson = json; break }
+                if (stable >= SETTLE_POLLS && maxSeen > 0) { lastJson = json; break }
                 lastJson = json
                 delay(POLL_MS)
             }
-            val debug = if (!seenAny) evalJs(wv, DEBUG_INFO_JS) else null
+            val debug = if (maxSeen == 0) evalJs(wv, DEBUG_INFO_JS) else null
             return ExploreResult(parseCards(lastJson), debug)
         } finally {
             wv.destroy()

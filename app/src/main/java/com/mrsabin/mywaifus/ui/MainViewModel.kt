@@ -154,8 +154,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         status = Status.VIEWED, complete = true,
                     )
                 })
+                imgs.firstOrNull()?.let { dao.updateImageUrl("${f.site}:${f.postId}", it) }
             }
             dao.markPostComplete(f.site, f.postId)
+            // перечитать папку из базы и обновить просмотрщик живо
+            viewer.value = buildFolder(dao.postItems(f.site, f.postId))
             detail.value = "Состав папки: ${imgs.size} изображений"
         }
     }
@@ -209,7 +212,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             busy.value = true
             try {
-                val rows = foldersList.flatMap { it.images }.distinctBy { it.id }
+                val rows = foldersList.flatMap { f ->
+                    // у полной папки обложка-дубликат (id без ":idx") не нужна
+                    if (f.images.size > 1) f.images.filter { it.id.count { c -> c == ':' } > 1 }
+                    else f.images
+                }.distinctBy { it.id }
                 val total = rows.size
                 if (total == 0) return@launch
                 detail.value = "Скачиваю 0/$total…"
@@ -281,22 +288,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun group(list: List<ImageEntity>): List<FolderUi> =
         list.groupBy { it.site to it.postId }
-            .map { (k, rows) ->
-                val first = rows.first()
-                val hasNew = rows.any { it.status == Status.NEW }
-                FolderUi(
-                    key = "${k.first}:${k.second}",
-                    site = k.first,
-                    postId = k.second,
-                    title = first.title,
-                    author = first.author,
-                    coverUrl = first.imageUrl,
-                    postUrl = first.postUrl,
-                    images = rows,
-                    isNew = hasNew,
-                    isUnrated = !hasNew && rows.any { it.status == Status.UNRATED },
-                    incomplete = rows.any { !it.complete },
-                )
-            }
+            .map { (k, rows) -> buildFolder(rows) }
             .sortedByDescending { it.images.maxOf { r -> r.addedAt } }
+
+    private fun buildFolder(rows: List<ImageEntity>): FolderUi {
+        val first = rows.first()
+        val hasNew = rows.any { it.status == Status.NEW }
+        return FolderUi(
+            key = "${first.site}:${first.postId}",
+            site = first.site,
+            postId = first.postId,
+            title = first.title,
+            author = first.author,
+            coverUrl = first.imageUrl,
+            postUrl = first.postUrl,
+            images = rows,
+            isNew = hasNew,
+            isUnrated = !hasNew && rows.any { it.status == Status.UNRATED },
+            incomplete = rows.any { !it.complete },
+        )
+    }
 }

@@ -43,4 +43,8 @@ interface ImageDao {
 
     @Query("UPDATE items SET complete = 1 WHERE site = :site AND postId = :postId")
     suspend fun markPostComplete(site: String, postId: String)
+
+    /** Обложка получает полную версию изображения (после догрузки состава). */
+    @Query("UPDATE items SET imageUrl = :url WHERE id = :id")
+    suspend fun updateImageUrl(id: String, url: String)
 }
