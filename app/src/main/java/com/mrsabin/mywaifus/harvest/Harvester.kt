@@ -160,7 +160,8 @@ object Harvester {
 
             while (System.currentTimeMillis() < deadline && posts.size < maxPosts) {
                 pages++
-                val body = fetchApiPage(wv, cursor) ?: run {
+                val body = fetchApiPage(wv, cursor)
+                if (body == null) {
                     stoppedBy = "error"
                     error = "API-страница не ответила"
                     break
