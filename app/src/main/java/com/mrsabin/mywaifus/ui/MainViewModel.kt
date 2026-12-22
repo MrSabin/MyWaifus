@@ -8,8 +8,8 @@ import com.mrsabin.mywaifus.data.DismissedEntity
 import com.mrsabin.mywaifus.data.ImageEntity
 import com.mrsabin.mywaifus.data.Prefs
 import com.mrsabin.mywaifus.data.Status
-import com.mrsabin.mywaifus.harvest.Card
-import com.mrsabin.mywaifus.harvest.ExploreResult
+import com.mrsabin.mywaifus.harvest.ApiPost
+import com.mrsabin.mywaifus.harvest.ApiResult
 import com.mrsabin.mywaifus.harvest.Harvester
 import com.mrsabin.mywaifus.harvest.PostContent
 import com.mrsabin.mywaifus.sources.SOURCES
@@ -79,95 +79,74 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 progress.value = 0f
                 detail.value = "Открываю ${source.name}…"
 
-                val timeline = mutableListOf<String>()
+                val logs = mutableListOf<String>()
+
                 val knownAll = dao.allIds() + dao.allDismissed()
-                val known = knownAll.toSet()
                 val knownPostKeys = knownAll
                     .mapNotNull {
-                        // ключи постов: "site:postId" или "site:postId:idx"
                         val parts = it.split(":")
                         if (parts.size >= 2) "${parts[0]}:${parts[1]}" else null
                     }
                     .toSet()
+                val maxPosts = if (firstRun) 600 else 1000
 
-                val result = Harvester.harvestExplore(appContext, source, { n ->
-                    detail.value = "Читаю ленту, найдено изображений: $n"
-                }, timeline, knownPostKeys, maxCards = if (firstRun) 300 else 1000)
+                // Основной путь: JSON-API сайта из контекста WebView
+                var api = runCatching {
+                    Harvester.harvestExploreApi(appContext, source, knownPostKeys, maxPosts, { n ->
+                        detail.value = "Собираю ленту через API: $n постов"
+                    }, { l -> logs.add(l) })
+                }.getOrNull()
 
-                val cards = result.cards
-                if (cards.isEmpty()) {
+                // Запасной путь: DOM-скрейпинг
+                if (api == null || api.posts.isEmpty()) {
+                    detail.value = "API недоступен, пробую скрейпинг…"
+                    api = runCatching {
+                        Harvester.harvestExploreDom(appContext, source, knownPostKeys, maxPosts, { n ->
+                            detail.value = "Читаю ленту: $n"
+                        }, { l -> logs.add(l) })
+                    }.getOrDefault(Harvester.ApiResult(emptyList(), 0, "error", "оба пути не сработали"))
+                }
+
+                val posts = api.posts
+                if (posts.isEmpty()) {
                     detail.value = "Лента пуста или недоступна — отчёт: Download/mywaifus_debug.txt"
-                    saveDebugReport(source, result, timeline)
+                    saveDebugReport(source, logs, api, emptyList())
                     return@launch
                 }
 
-                // Быстрый сбор: папки записываем одной обложкой, полный состав
-                // докачивается кнопкой «Догрузить папку». Пост-страницы не открываем.
-                // Дополняем ленту постами из перехваченного JSON сайта:
-                // в JSON все посты с датами, DOM отрисовал только часть.
-                val byId = cards.associateBy { it.id }
-                val merged = cards.toMutableList()
-                result.captured.forEach { (key, cap) ->
-                    if (byId.containsKey(key)) return@forEach
-                    val img = cap.img ?: return@forEach
-                    val url = cap.url ?: "https://betterwaifu.com/post/$key"
-                    merged.add(Card(key, img, url, cap.title ?: "", "", null))
-                }
-                // сортируем по дате поста: новые сверху (даты из JSON)
-                val mergedFinal = if (result.captured.isNotEmpty()) {
-                    merged.sortedByDescending { card ->
-                        result.captured[card.id]?.dateMs ?: card.ageMin?.let {
-                            System.currentTimeMillis() - it * 60_000L
-                        } ?: 0L
-                    }
-                } else merged
-                android.util.Log.i("MyWaifus", "merge: dom=${cards.size} captured=${result.captured.size} merged=${merged.size}")
+                // Граница снапшота уже применена в Harvester: известный пост — стоп.
+                val fresh = posts
 
-                // Граница снапшота: до первого известного (в базе или чёрном списке)
-                val fresh = mutableListOf<Card>()
-                for (card in mergedFinal) {
-                    val k = "${source.id}:${card.id}"
-                    if (k in known) break
-                    fresh.add(card)
-                }
-                detail.value =
-                    "Лента: ${mergedFinal.size}, новых: ${fresh.size}" +
-                        (if (firstRun) " (первый сбор)" else "")
-                if (fresh.isEmpty()) {
-                    prefs.lastRefreshAt = System.currentTimeMillis()
-                    saveDebugReport(
-                        source, result, timeline,
-                        extra = "dom=${cards.size} captured=${result.captured.size} merged=${mergedFinal.size} fresh=0",
-                        always = true,
-                    )
-                    return@launch
-                }
+                detail.value = "Лента: ${posts.size} постов (страниц: ${api.pagesFetched}, стоп: ${api.stoppedBy})"
+                android.util.Log.i("MyWaifus", "api result: posts=${posts.size} pages=${api.pagesFetched} stopped=${api.stoppedBy}")
 
                 val entities = mutableListOf<ImageEntity>()
-                for (card in fresh) {
-                    // дата поста: приоритет — JSON-трафик сайта, fallback — DOM
-                    val capturedDate = result.captured[card.id]?.dateMs
-                    val postTime = capturedDate
-                        ?: card.ageMin?.let { System.currentTimeMillis() - it * 60_000L }
-                        ?: System.currentTimeMillis()
-                    entities += ImageEntity(
-                        id = "${source.id}:${card.id}",
-                        site = source.id, postId = card.id, postUrl = card.url,
-                        imageUrl = card.img, title = card.title, author = card.author,
-                        addedAt = postTime,
-                        complete = false,
-                    )
+                for (post in fresh) {
+                    // Папка: API отдаёт все картинки поста сразу — пишем целиком
+                    post.images.forEachIndexed { idx, url ->
+                        entities += ImageEntity(
+                            id = if (post.images.size == 1) "${source.id}:${post.slug}"
+                                 else "${source.id}:${post.slug}:$idx",
+                            site = source.id, postId = post.slug,
+                            postUrl = "https://betterwaifu.com/post/${post.slug}",
+                            imageUrl = url, title = post.title, author = post.author,
+                            addedAt = post.createdAtMs,
+                            complete = true,
+                        )
+                    }
                 }
+                if (entities.isEmpty()) {
+                    detail.value = "Постов найдено ${posts.size}, но без картинок — отчёт сохранён"
+                    saveDebugReport(source, logs, api, posts)
+                    return@launch
+                }
+                progress.value = 1f
+
                 dao.demoteNew(sessionStart)
                 dao.insertAll(entities)
                 prefs.lastRefreshAt = System.currentTimeMillis()
-                detail.value = "Готово: новых папок ${entities.size}"
-                saveDebugReport(
-                    source, result, timeline,
-                    extra = "dom=${cards.size} captured=${result.captured.size} merged=${mergedFinal.size} " +
-                        "fresh=${fresh.size} inserted=${entities.size} firstRun=$firstRun",
-                    always = true,
-                )
+                detail.value = "Готово: новых папок ${entities.map { it.postId }.distinct().size}, изображений ${entities.size}"
+                saveDebugReport(source, logs, api, posts, always = true)
             } catch (e: Exception) {
                 detail.value = "Ошибка обновления: ${e.message}"
             } finally {
@@ -299,38 +278,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Диагностический отчёт: Download/mywaifus_debug.txt + копия в данных приложения. */
     private fun saveDebugReport(
         source: com.mrsabin.mywaifus.sources.Source,
-        r: ExploreResult,
-        timeline: List<String>,
-        extra: String = "",
+        logs: List<String>,
+        api: ApiResult,
+        posts: List<ApiPost>,
         always: Boolean = false,
     ) {
         runCatching {
             val sb = StringBuilder()
             sb.appendLine("=== MyWaifus debug ${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss").format(java.util.Date())} ===")
             sb.appendLine("exploreUrl: ${source.exploreUrl}")
-            sb.appendLine(extra)
-            sb.appendLine("timeline:")
-            timeline.forEach { sb.appendLine("  $it") }
-            r.debugJson?.let { raw ->
-                runCatching {
-                    val j = Harvester.unquoteForDebug(raw)
-                    val o = org.json.JSONObject(j)
-                    sb.appendLine("url: ${o.optString("url")}")
-                    sb.appendLine("title: ${o.optString("title")}")
-                    sb.appendLine("readyState: ${o.optString("readyState")}")
-                    sb.appendLine("cookieEnabled: ${o.optBoolean("cookieEnabled")}")
-                    sb.appendLine("cookies: ${o.optString("cookies")}")
-                    sb.appendLine("links: ${o.optInt("links")} postLinks: ${o.optInt("postLinks")} images: ${o.optInt("images")}")
-                    sb.appendLine("bodyText: ${o.optString("bodyText").replace('\n', ' ')}")
-                    sb.appendLine("firstImgs: " + o.optJSONArray("firstImgs")?.let { arr ->
-                        (0 until arr.length()).mapNotNull { runCatching { arr.getString(it) }.getOrNull() }
-                            .joinToString(" | ")
-                    })
-                }.onFailure { sb.appendLine("debug parse fail: ${it.message}") }
-            } ?: sb.appendLine("debugJson: null (карточки были найдены)")
-            sb.appendLine("captured posts: ${r.captured.size}")
-            r.capturedUrls.take(20).forEach { sb.appendLine("api: $it") }
-            r.sampleJson?.let { sb.appendLine("sample: $it") }
+            sb.appendLine("path=${if (api.usedFallback) "dom-fallback" else "api"} pages=${api.pagesFetched} " +
+                "stopped=${api.stoppedBy} posts=${posts.size}")
+            api.error?.let { sb.appendLine("error: $it") }
+            sb.appendLine("first post: ${posts.firstOrNull()?.let { p ->
+                "slug=${p.slug} date=${p.createdAtMs} imgs=${p.images.size}/${p.imageCount}"
+            } ?: "нет"}")
+            sb.appendLine("log:")
+            logs.forEach { sb.appendLine("  $it") }
             val text = sb.toString()
             // копия в данных приложения (доступна всегда)
             appContext.getExternalFilesDir(null)?.let { d ->

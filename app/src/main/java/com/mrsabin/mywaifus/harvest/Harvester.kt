@@ -2,9 +2,8 @@ package com.mrsabin.mywaifus.harvest
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.graphics.Bitmap
-import android.webkit.WebChromeClient
 import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import com.mrsabin.mywaifus.sources.Source
@@ -12,60 +11,67 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import org.json.JSONArray
 import org.json.JSONObject
+import org.json.JSONTokener
+import java.time.Instant
 import kotlin.coroutines.resume
 
-/** Одна карточка, извлечённая со страницы. */
+/** Один пост из API ленты: все картинки, дата, название, автор. */
+data class ApiPost(
+    val id: String,            // uuid
+    val slug: String,          // короткий id поста (в URL /post/<slug>)
+    val title: String,
+    val createdAtMs: Long,
+    val author: String,
+    val images: List<String>,  // полноразмерные URL (cdn.betterwaifu.com)
+    val imageCount: Int,
+) {
+    val complete: Boolean get() = images.size >= imageCount && imageCount > 0
+}
+
+/** Результат сбора ленты через API. */
+data class ApiResult(
+    val posts: List<ApiPost>,
+    val pagesFetched: Int,
+    val stoppedBy: String,     // "boundary" | "cursor_end" | "limit" | "deadline" | "error"
+    val error: String? = null,
+    val usedFallback: Boolean = false,
+)
+
+/** Одна DOM-карточка (запасной путь). */
 data class Card(
     val id: String,
     val img: String,
     val url: String,
     val title: String,
     val author: String,
-    val ageMin: Int? = null,   // возраст поста в минутах (если удалось определить)
+    val ageMin: Int? = null,
 )
 
-/** Результат разбора страницы поста. */
+/** Результат разбора страницы поста (запасной путь). */
 data class PostContent(
     val images: List<String>,
-    val ageMin: Int?,   // возраст поста в минутах, если удалось определить
-)
-
-/** Результат сбора ленты. */
-data class ExploreResult(
-    val cards: List<Card>,
-    val debugJson: String?,
-    val captured: Map<String, Captured> = emptyMap(),
-    val capturedUrls: List<String> = emptyList(),
-    val sampleJson: String? = null,
-)
-
-/** Пост, извлечённый из перехваченного JSON сайта. */
-data class Captured(
-    val dateMs: Long?,
-    val img: String?,
-    val url: String? = null,
-    val title: String? = null,
+    val ageMin: Int?,
 )
 
 /**
- * «Жнец»: грузит страницы сайта во WebView (челленджи защиты проходятся
- * честно, как в браузере), затем исполняет JS-экстрактор источника.
- * Все вызовы WebView — с главного потока; ожидание через suspend.
+ * Сборщик. Основной путь — JSON-API сайта из контекста WebView
+ * (сессия уже прошла Vercel-челлендж, cookies на месте).
+ * Запасной путь — скрейпинг DOM.
  */
 object Harvester {
 
     private const val PAGE_TIMEOUT_MS = 45_000L
     private const val MAX_EXPLORE_MS = 240_000L
-    private const val POLL_MS = 400L
-    private const val SETTLE_POLLS = 8
+    private const val API_PAGE_MS = 15_000L
+    private const val POLL_MS = 300L
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun newWebView(context: Context): WebView {
         val wv = WebView(context)
-        wv.layout(0, 0, 1080, 1920)          // «экран», чтобы ленивая загрузка работала
+        wv.layout(0, 0, 1080, 1920)
         wv.settings.javaScriptEnabled = true
         wv.settings.domStorageEnabled = true
-        wv.settings.loadsImagesAutomatically = true
+        wv.settings.loadsImagesAutomatically = false   // DOM не нужен, экономим трафик
         wv.settings.userAgentString =
             "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) " +
                 "Chrome/126.0.0.0 Mobile Safari/537.36"
@@ -73,183 +79,20 @@ object Harvester {
         return wv
     }
 
-    /** Ждать появления карточек (не раньше конца челленджа/гейтов), исполнить JS. */
     private suspend fun evalJs(wv: WebView, js: String): String =
         suspendCancellableCoroutine { cont ->
-            wv.evaluateJavascript(js) { r -> cont.resume(r ?: "") }
+            wv.evaluateJavascript(js) { r -> cont.resume(r ?: "null") }
         }
-    private suspend fun waitAndExtract(wv: WebView, js: String, minItems: Int): String {
-        val deadline = System.currentTimeMillis() + PAGE_TIMEOUT_MS
-        var result = "null"
-        while (System.currentTimeMillis() < deadline) {
-            delay(500)
-            result = evalJs(wv, js)
-            val n = runCatching { JSONArray(unquote(result)).length() }.getOrDefault(0)
-            if (n >= minItems) return result
-        }
-        return result
-    }
 
-    /**
-     * Сбор ленты: после появления карточек ждём стабилизации (SPA дорисовывает
-     * сетку). Гейт-клик «Yes» и скролл — на каждой итерации.
-     * Если карточек нет — снимает диагностику страницы (debugJson).
-     */
-    suspend fun harvestExplore(
-        context: Context,
-        source: Source,
-        onCardsFound: (Int) -> Unit = {},
-        timeline: MutableList<String> = mutableListOf(),
-        knownPostKeys: Set<String> = emptySet(),
-        maxCards: Int = 1000,
-    ): ExploreResult {
-        val wv = newWebView(context)
-        val capturedRaw = java.util.Collections.synchronizedList(mutableListOf<String>())
-        try {
-            wv.addJavascriptInterface(
-                CaptureBridge { s -> if (s != null) capturedRaw.add(s) }, "__bwBridge"
-            )
-            wv.webViewClient = object : WebViewClient() {
-                override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
-                    view.evaluateJavascript(hookJs, null)
-                }
-                override fun onPageFinished(view: WebView, url: String) {
-                    view.evaluateJavascript(hookJs, null)
-                }
-            }
-            wv.loadUrl(source.exploreUrl, mapOf("Accept-Language" to "en-US,en;q=0.9"))
+    /** Разворачивание JSON-строки, которую вернул evaluateJavascript ("…\"…\"…"). */
+    private fun unquote(s: String): String = runCatching {
+        if (s.length >= 2 && s.first() == '"' && s.last() == '"')
+            JSONTokener(s).nextValue() as? String ?: s
+        else s
+    }.getOrDefault(s)
 
-            var lastJson = "[]"
-            var stable = 0
-            var maxSeen = 0
-            var count = 0
-            val start = System.currentTimeMillis()
-            val deadline = start + MAX_EXPLORE_MS
-            var poll = 0
-            while (System.currentTimeMillis() < deadline) {
-                poll++
-                val title = evalJs(wv, "document.title")
-                wv.evaluateJavascript(gateJs, null)
-                // лента подгружается бесконечным скроллом — крутим вниз,
-                // пока не дойдём до границы снапшота или лимита
-                if (count < maxCards) {
-                    wv.evaluateJavascript(
-                        """
-                        (function(){
-                          window.scrollTo(0, document.body.scrollHeight);
-                          var els=[...document.querySelectorAll('*')];
-                          for (var i=0;i<els.length;i++){
-                            var s=getComputedStyle(els[i]);
-                            if ((s.overflowY==='auto'||s.overflowY==='scroll') && els[i].scrollHeight>els[i].clientHeight+50){
-                              els[i].scrollTop=els[i].scrollHeight;
-                            }
-                          }
-                        })()
-                        """.trimIndent(), null
-                    )
-                }
-                val json = evalJs(wv, source.exploreJs)
-                val cardsNow = parseCards(json)
-                count = cardsNow.size
-                val pl = postLinks(json)
-                val t = (System.currentTimeMillis() - start) / 1000
-                timeline.add("t=${t}s title=${unquote(title)} cards=$count postLinks=$pl")
-                if (count > maxSeen) {
-                    maxSeen = count
-                    onCardsFound(count)
-                    stable = 0
-                } else {
-                    stable++
-                }
-                // достигли уже известного поста — граница прошлого снапшота
-                if (knownPostKeys.isNotEmpty() &&
-                    cardsNow.any { "${source.id}:${it.id}" in knownPostKeys }
-                ) {
-                    lastJson = json
-                    break
-                }
-                if (count >= maxCards) { lastJson = json; break }
-                // сливаем перехваченный JSON сайта каждые 5 опросов
-                if (poll % 5 == 0) {
-                    evalJs(
-                        wv,
-                        """
-                        (function(){
-                          var c=window.__bwCapture;
-                          if (!c || !c.items || !c.items.length) return '0';
-                          var s=JSON.stringify({items:c.items.slice(0,500),urls:(c.urls||[]).slice(0,50)});
-                          c.items.length=0; c.urls.length=0;
-                          window.__bwBridge.put(s);
-                          return 'ok';
-                        })()
-                        """.trimIndent()
-                    )
-                }
-                if (pl > 0 && count >= pl && stable >= 20) { lastJson = json; break }
-                // лента перестала расти и границы снапшота нет — отдаём что есть
-                if (stable >= 40 && maxSeen > 0) { lastJson = json; break }
-                lastJson = json
-                delay(POLL_MS)
-            }
-            val debug = if (maxSeen == 0) evalJs(wv, DEBUG_INFO_JS) else null
-            // собрать перехваченное из моста
-            val captured = HashMap<String, Captured>()
-            val urls = LinkedHashSet<String>()
-            var sample: String? = null
-            capturedRaw.forEach { raw ->
-                runCatching {
-                    val o = JSONObject(raw)
-                    o.optJSONArray("urls")?.let { a ->
-                        for (i in 0 until a.length()) urls.add(a.optString(i))
-                    }
-                    val arr = o.optJSONArray("items") ?: return@runCatching
-                    if (sample == null && arr.length() > 0) {
-                        sample = arr.optJSONObject(0)?.toString()?.take(1200)
-                    }
-                    for (i in 0 until arr.length()) {
-                        val it = arr.optJSONObject(i) ?: continue
-                        val key = it.optString("key")
-                        if (key.isEmpty() || key == "null") continue
-                        val d = if (it.isNull("dateMs")) null else it.optLong("dateMs")
-                        val img = if (it.isNull("img")) null else it.optString("img")
-                        val cap = Captured(
-                            dateMs = d,
-                            img = img?.takeIf { v -> v.startsWith("http") },
-                            url = it.optString("url").takeIf { v -> v.isNotEmpty() && v != "null" },
-                            title = it.optString("title").takeIf { v -> v.isNotEmpty() && v != "null" },
-                        )
-                        val prev = captured[key]
-                        when {
-                            prev == null -> captured[key] = cap
-                            cap.img != null && prev.img == null -> captured[key] = prev.copy(img = cap.img)
-                            cap.title != null && prev.title == null -> captured[key] = prev.copy(title = cap.title)
-                        }
-                    }
-                }
-            }
-            android.util.Log.i("MyWaifus", "captured posts: ${'$'}{captured.size}, urls: ${'$'}{urls.take(8)}")
-            return ExploreResult(parseCards(lastJson), debug, captured, urls.toList(), sample)
-        } finally {
-            wv.destroy()
-        }
-    }
-
-    /** Открыть страницу поста и извлечь картинки + возраст поста. */
-    suspend fun harvestPost(context: Context, source: Source, postUrl: String): PostContent {
-        val wv = newWebView(context)
-        return try {
-            wv.webViewClient = object : WebViewClient() {
-                override fun onPageFinished(view: WebView, url: String) {
-                    view.evaluateJavascript(gateJs, null)
-                }
-            }
-            wv.loadUrl(postUrl, mapOf("Accept-Language" to "en-US,en;q=0.9"))
-            val raw = waitAndExtract(wv, source.postJs, minItems = 1)
-            parsePost(raw)
-        } finally {
-            wv.destroy()
-        }
-    }
+    /** Публичная обёртка распаковки для отчёта. */
+    fun unquoteForDebug(s: String): String = unquote(s)
 
     private val gateJs = """
         (function(){
@@ -261,105 +104,249 @@ object Harvester {
         })()
     """.trimIndent()
 
-    /**
-     * Хук: перехватываем JSON-ответы сайта (fetch + XHR), ищем в них посты
-     * (id, дата, картинки) и складываем в window.__bwCapture.
-     */
-    private val hookJs = """
+    /** Инжект при старте страницы: возрастной гейт + API-функция. */
+    private val injectJs = """
         (function(){
-          if (window.__bwHook) return; window.__bwHook=1;
-          window.__bwCapture={items:[],urls:[]};
-          function findPosts(o, out, depth){
-            if (!o || depth>6) return;
-            if (Array.isArray(o)){ o.forEach(function(x){findPosts(x,out,depth+1);}); return; }
-            if (typeof o!=='object') return;
-            var id = o.id || o.postId || o.slug;
-            var dateStr = o.createdAt||o.created_at||o.publishedAt||o.published_at||o.date||o.postedAt||o.timestamp;
-            if (id && dateStr){
-              var d = (typeof dateStr==='number') ? dateStr : Date.parse(dateStr);
-              if (typeof d==='number' && d>0 && d<1e12) d=d*1000;
-              var imgs=[o.imageUrl,o.thumbnailUrl,o.previewUrl,o.coverUrl,o.image,o.thumbnail,o.cover,o.src];
-              if (o.images && o.images[0]) imgs.push(typeof o.images[0]==='string'?o.images[0]:(o.images[0].url||o.images[0].imageUrl));
-              var img=null;
-              for (var i=0;i<imgs.length;i++){
-                if (typeof imgs[i]==='string' && /^https?:\/\//.test(imgs[i])) { img=imgs[i]; break; }
-              }
-              var title=o.title||o.name||o.caption||'';
-              var url=o.url||o.pageUrl||o.postUrl||null;
-              if (!isNaN(d)) out.push({key:String(id), dateMs:d, img:img, title:String(title||''), url:url?url:String(url)});
-            }
-            Object.keys(o).forEach(function(k){ findPosts(o[k], out, depth+1); });
-          }
-          function scan(text){
-            if (!text || text.length<10) return;
-            if (text.indexOf('{')<0 && text.indexOf('[')<0) return;
-            try {
-              var data=JSON.parse(text);
-              var out=[];
-              findPosts(data,out,0);
-              if (out.length) window.__bwCapture.items=window.__bwCapture.items.concat(out);
-            } catch(e){}
-          }
-          var of=window.fetch;
-          window.fetch=function(){
-            var url=(arguments[0]&&arguments[0].url)||String(arguments[0]||'');
-            if (url) window.__bwCapture.urls.push(String(url));
-            return of.apply(this,arguments).then(function(resp){
-              try { resp.clone().text().then(scan); } catch(e){}
-              return resp;
-            });
-          };
-          var ox=XMLHttpRequest.prototype.open;
-          XMLHttpRequest.prototype.open=function(m,u){
-            this.addEventListener('load',function(){
-              try { scan(this.responseText); } catch(e){}
-            });
-            return ox.apply(this,arguments);
+          window.__bwApiFetch = function(cursor){
+            var base = 'https://betterwaifu.com/api/posts/explore?sortBy=newest&timePeriod=all&take=20&mediaType=img';
+            var url = cursor ? base + '&cursor=' + encodeURIComponent(cursor) : base;
+            return fetch(url, {headers: {'Accept': 'application/json'}})
+              .then(function(r){ return r.text().then(function(t){ return {status: r.status, body: t}; }); })
+              .then(function(x){ window.__bwApiResult = {ok: true, status: x.status, body: x.body}; })
+              .catch(function(e){ window.__bwApiResult = {ok: false, err: String(e && e.message || e)}; });
           };
         })()
     """.trimIndent()
 
-    /** Мост для чтения перехваченного из Kotlin. */
-    private class CaptureBridge(private val onCapture: (String) -> Unit) {
-        @JavascriptInterface
-        fun put(json: String) {
-            android.util.Log.i("MyWaifus", "capture ${json.take(400)}")
-            onCapture(json)
+    // ── Основной путь: API ────────────────────────────────────────────────
+
+    suspend fun harvestExploreApi(
+        context: Context,
+        source: Source,
+        knownPostKeys: Set<String>,
+        maxPosts: Int,
+        onProgress: (Int) -> Unit = {},
+        log: (String) -> Unit = {},
+    ): ApiResult {
+        val wv = newWebView(context)
+        return try {
+            // 1) открываем страницу ленты: челлендж/гейт проходятся как в браузере
+            wv.webViewClient = object : WebViewClient() {
+                override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                    view.evaluateJavascript(injectJs, null)
+                }
+                override fun onPageFinished(view: WebView, url: String) {
+                    view.evaluateJavascript(gateJs, null)
+                    view.evaluateJavascript(injectJs, null)
+                }
+            }
+            wv.loadUrl(source.exploreUrl, mapOf("Accept-Language" to "en-US,en;q=0.9"))
+            val start = System.currentTimeMillis()
+            while (System.currentTimeMillis() - start < PAGE_TIMEOUT_MS) {
+                delay(500)
+                val st = evalJs(wv, "document.readyState")
+                if (unquote(st) == "complete") break
+            }
+            delay(1200)
+            evalJs(wv, gateJs)
+
+            // 2) постранично читаем API до границы снапшота
+            val posts = mutableListOf<ApiPost>()
+            var cursor: String? = null
+            var pages = 0
+            var stoppedBy = "cursor_end"
+            var error: String? = null
+            val deadline = System.currentTimeMillis() + MAX_EXPLORE_MS
+
+            while (System.currentTimeMillis() < deadline && posts.size < maxPosts) {
+                pages++
+                val body = fetchApiPage(wv, cursor) ?: run {
+                    stoppedBy = "error"
+                    error = "API-страница не ответила"
+                    break
+                }
+                val parsed = parseApiPage(body, source)
+                if (parsed == null) {
+                    stoppedBy = "error"
+                    error = "Не удалось разобрать ответ API"
+                    break
+                }
+                posts.addAll(parsed.posts.filter { p -> posts.none { it.slug == p.slug } })
+                onProgress(posts.size)
+                log("page=$pages got=${parsed.posts.size} total=${posts.size} cursor=${parsed.nextCursor != null}")
+
+                // граница снапшота: известный пост — старьё дальше не трогаем
+                val hit = parsed.posts.indexOfFirst {
+                    "${source.id}:${it.slug}" in knownPostKeys || "${source.id}:${it.id}" in knownPostKeys
+                }
+                if (hit >= 0) {
+                    val keep = posts.size - parsed.posts.size + hit // всё новее известного
+                    while (posts.size > keep) posts.removeAt(posts.size - 1)
+                    stoppedBy = "boundary"
+                    break
+                }
+                cursor = parsed.nextCursor
+                if (cursor == null) { stoppedBy = "cursor_end"; break }
+            }
+            android.util.Log.i("MyWaifus", "api: posts=${posts.size} pages=$pages stopped=$stoppedBy")
+            return ApiResult(posts, pages, stoppedBy, error)
+        } finally {
+            wv.destroy()
         }
     }
 
-    /** Диагностика страницы: почему экстрактор ничего не нашёл. */
+    /** Один запрос к API из контекста страницы. Вернуть body или null. */
+    private suspend fun fetchApiPage(wv: WebView, cursor: String?): String? {
+        evalJs(wv, "__bwApiResult = null; __bwApiFetch(${if (cursor != null) "'$cursor'" else "null"})")
+        val deadline = System.currentTimeMillis() + API_PAGE_MS
+        while (System.currentTimeMillis() < deadline) {
+            delay(250)
+            val raw = evalJs(wv, "window.__bwApiResult ? JSON.stringify(window.__bwApiResult) : null")
+            if (unquote(raw) != "null") {
+                evalJs(wv, "__bwApiResult = null")
+                return runCatching {
+                    val o = JSONObject(unquote(raw))
+                    if (o.optBoolean("ok")) o.optString("body") else null
+                }.getOrNull()
+            }
+        }
+        return null
+    }
+
+    class ApiPage(val posts: List<ApiPost>, val nextCursor: String?)
+
+    private fun parseApiPage(body: String, source: Source): ApiPage? = runCatching {
+        val root = JSONTokener(body).nextValue() as? JSONObject ?: return null
+        val arr = root.optJSONArray("posts") ?: return null
+        val out = mutableListOf<ApiPost>()
+        for (i in 0 until arr.length()) {
+            val p = arr.optJSONObject(i) ?: continue
+            val id = p.optString("id")
+            val slug = p.optString("slug").ifEmpty { id }
+            val createdAt = runCatching { Instant.parse(p.optString("createdAt")).toEpochMilli() }
+                .getOrDefault(0L)
+            val author = p.optJSONObject("user")?.optString("username") ?: ""
+            val imgs = mutableListOf<String>()
+            p.optJSONArray("images")?.let { ia ->
+                for (j in 0 until ia.length()) {
+                    val u = ia.optJSONObject(j)?.optJSONObject("image")?.optString("imageUrl")
+                    if (!u.isNullOrEmpty()) imgs.add(u)
+                }
+            }
+            out.add(
+                ApiPost(
+                    id = id, slug = slug,
+                    title = p.optString("title").ifEmpty { "Без названия" },
+                    createdAtMs = createdAt,
+                    author = author,
+                    images = imgs,
+                    imageCount = p.optInt("imageCount", imgs.size),
+                )
+            )
+        }
+        ApiPage(out, root.optString("nextCursor").takeIf { it.isNotEmpty() })
+    }.getOrNull()
+
+    // ── Запасной путь: DOM-скрейпинг (как раньше) ─────────────────────────
+
+    suspend fun harvestExploreDom(
+        context: Context,
+        source: Source,
+        knownPostKeys: Set<String>,
+        maxPosts: Int,
+        onProgress: (Int) -> Unit = {},
+        log: (String) -> Unit = {},
+    ): ApiResult {
+        val wv = newWebView(context)
+        return try {
+            wv.settings.loadsImagesAutomatically = true
+            wv.webViewClient = object : WebViewClient() {
+                override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                    view.evaluateJavascript(gateJs, null)
+                }
+                override fun onPageFinished(view: WebView, url: String) {
+                    view.evaluateJavascript(gateJs, null)
+                }
+            }
+            wv.loadUrl(source.exploreUrl, mapOf("Accept-Language" to "en-US,en;q=0.9"))
+            val start = System.currentTimeMillis()
+            var maxSeen = 0
+            var stable = 0
+            val deadline = start + MAX_EXPLORE_MS
+            var lastJson = "[]"
+            while (System.currentTimeMillis() < deadline) {
+                delay(POLL_MS)
+                evalJs(wv, gateJs)
+                evalJs(wv, "window.scrollTo(0, document.body.scrollHeight)", )
+                val json = evalJs(wv, source.exploreJs)
+                val n = runCatching { parseCards(json).size }.getOrDefault(0)
+                if (n > maxSeen) { maxSeen = n; onProgress(n); stable = 0 } else stable++
+                log("dom: cards=$n stable=$stable")
+                if (stable >= 25 && maxSeen > 0) { lastJson = json; break }
+                if (maxSeen >= maxPosts) { lastJson = json; break }
+                lastJson = json
+            }
+            val debug = if (maxSeen == 0) evalJs(wv, DEBUG_INFO_JS) else null
+            val domPosts = parseCards(lastJson).map { c ->
+                ApiPost(
+                    id = c.id, slug = c.id,
+                    title = c.title.ifEmpty { "Без названия" },
+                    createdAtMs = c.ageMin?.let { System.currentTimeMillis() - it * 60_000L } ?: 0L,
+                    author = c.author,
+                    images = listOf(c.img),
+                    imageCount = 1,
+                )
+            }
+            ApiResult(
+                domPosts, 0, if (domPosts.isNotEmpty()) "limit" else "error",
+                if (domPosts.isEmpty()) debug ?: "DOM пуст" else null, usedFallback = true,
+            )
+        } finally {
+            wv.destroy()
+        }
+    }
+
     private val DEBUG_INFO_JS = """
         (function(){
           function clip(s,n){ s=s||''; return s.length>n? s.slice(0,n)+'…' : s; }
-          var imgs=[...document.images].slice(0,12).map(function(i){
-            return clip(i.currentSrc||i.src,110);
-          });
           return JSON.stringify({
-            url: location.href,
-            title: document.title,
-            readyState: document.readyState,
-            cookieEnabled: navigator.cookieEnabled,
-            cookies: document.cookie,
+            url: location.href, title: document.title, readyState: document.readyState,
             links: document.links.length,
             postLinks: document.querySelectorAll('a[href*="/post/"]').length,
             images: document.images.length,
-            bodyText: clip(document.body ? document.body.innerText : '', 700),
-            firstImgs: imgs
+            bodyText: clip(document.body ? document.body.innerText : '', 500)
           });
         })()
     """.trimIndent()
 
-    /** Разворачивание JSON-строки, которую вернул evaluateJavascript ("…\"…\"…"). */
-    private fun unquote(s: String): String = runCatching {
-        if (s.length >= 2 && s.first() == '"' && s.last() == '"')
-            org.json.JSONTokener(s).nextValue() as? String ?: s
-        else s
-    }.getOrDefault(s)
+    // ── Страница поста (для «Догрузить папку» и запасного пути) ───────────
+
+    suspend fun harvestPost(context: Context, source: Source, postUrl: String): PostContent {
+        val wv = newWebView(context)
+        return try {
+            wv.settings.loadsImagesAutomatically = true
+            wv.webViewClient = object : WebViewClient() {
+                override fun onPageFinished(view: WebView, url: String) {
+                    view.evaluateJavascript(gateJs, null)
+                }
+            }
+            wv.loadUrl(postUrl, mapOf("Accept-Language" to "en-US,en;q=0.9"))
+            val deadline = System.currentTimeMillis() + PAGE_TIMEOUT_MS
+            var raw = "null"
+            while (System.currentTimeMillis() < deadline) {
+                delay(500)
+                raw = evalJs(wv, source.postJs)
+                val n = runCatching { parsePost(raw).images.size }.getOrDefault(0)
+                if (n >= 1) break
+            }
+            parsePost(raw)
+        } finally {
+            wv.destroy()
+        }
+    }
 
     fun parseCards(json: String): List<Card> = runCatching {
-        val root = org.json.JSONTokener(unquote(json)).nextValue()
-        // новый формат: {cards:[...], postLinks:n}; старый: [...]
+        val root = JSONTokener(unquote(json)).nextValue()
         val arr = when (root) {
             is JSONObject -> root.optJSONArray("cards") ?: JSONArray()
             is JSONArray -> root
@@ -377,18 +364,10 @@ object Harvester {
         }
     }.getOrDefault(emptyList())
 
-    /** Число пост-ссылок на странице (для диагностики). */
-    fun postLinks(json: String): Int = runCatching {
-        val root = org.json.JSONTokener(unquote(json)).nextValue()
-        if (root is JSONObject) root.optInt("postLinks") else 0
-    }.getOrDefault(0)
-
-    /** Публичная обёртка распаковки для отчёта. */
-    fun unquoteForDebug(s: String): String = unquote(s)
-
     fun parsePost(raw: String): PostContent = runCatching {
         val o = JSONObject(unquote(raw))
         val arr = o.optJSONArray("images") ?: JSONArray()
         val imgs = (0 until arr.length()).mapNotNull { runCatching { arr.getString(it) }.getOrNull() }
         PostContent(imgs, if (o.isNull("ageMin")) null else o.optInt("ageMin"))
-    }.getOrDefault(PostContent(emptyList(), null))}
+    }.getOrDefault(PostContent(emptyList(), null))
+}
