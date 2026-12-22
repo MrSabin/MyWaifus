@@ -91,9 +91,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 val maxPosts = if (firstRun) 600 else 1000
 
                 // Основной путь: JSON-API сайта из контекста WebView
+                // (лента → граница снапшота → догрузка состава каждой новой папки)
                 var api = runCatching {
-                    Harvester.harvestExploreApi(appContext, source, knownPostKeys, maxPosts, { n ->
-                        detail.value = "Собираю ленту через API: $n постов"
+                    Harvester.harvestExplore(appContext, source, knownPostKeys, maxPosts, { n ->
+                        detail.value = "Собираю ленту и состав: $n постов"
                     }, { l -> logs.add(l) })
                 }.getOrNull()
 

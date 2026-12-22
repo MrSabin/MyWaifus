@@ -62,6 +62,7 @@ object Harvester {
 
     private const val PAGE_TIMEOUT_MS = 45_000L
     private const val MAX_EXPLORE_MS = 240_000L
+    private const val MAX_DETAILS_MS = 600_000L
     private const val API_PAGE_MS = 15_000L
     private const val POLL_MS = 300L
 
@@ -111,8 +112,15 @@ object Harvester {
             var base = 'https://betterwaifu.com/api/posts/explore?sortBy=newest&timePeriod=all&take=20&mediaType=img';
             var url = cursor ? base + '&cursor=' + encodeURIComponent(cursor) : base;
             return fetch(url, {headers: {'Accept': 'application/json'}})
-              .then(function(r){ return r.text().then(function(t){ return {status: r.status, body: t}; }); })
-              .then(function(x){ window.__bwApiResult = {ok: true, status: x.status, body: x.body}; })
+              .then(function(r){ return r.text().then(function(t){ return {ok: r.status === 200, status: r.status, body: t}; }); })
+              .then(function(x){ window.__bwApiResult = x; })
+              .catch(function(e){ window.__bwApiResult = {ok: false, err: String(e && e.message || e)}; });
+          };
+          window.__bwPostFetch = function(slug){
+            var url = 'https://betterwaifu.com/api/posts/' + encodeURIComponent(slug);
+            return fetch(url, {headers: {'Accept': 'application/json'}})
+              .then(function(r){ return r.text().then(function(t){ return {ok: r.status === 200, status: r.status, body: t}; }); })
+              .then(function(x){ window.__bwApiResult = x; })
               .catch(function(e){ window.__bwApiResult = {ok: false, err: String(e && e.message || e)}; });
           };
         })()
@@ -196,9 +204,83 @@ object Harvester {
         }
     }
 
+    /**
+     * Полный сбор: 1) лента до границы снапшота, 2) догрузка состава каждой
+     * новой папки (один WebView-сеанс, по запросу на пост).
+     */
+    suspend fun harvestExplore(
+        context: Context,
+        source: Source,
+        knownPostKeys: Set<String>,
+        maxPosts: Int,
+        onProgress: (Int) -> Unit = {},
+        log: (String) -> Unit = {},
+    ): ApiResult {
+        val feed = harvestExploreApi(context, source, knownPostKeys, maxPosts, onProgress, log)
+        if (feed.posts.isEmpty() || feed.usedFallback) return feed
+
+        // Этап 2: полный состав. API ленты отдаёт только обложку (images.len=1
+        // при imageCount>1), состав приходит с GET /api/posts/<slug>.
+        val deadline = System.currentTimeMillis() + MAX_DETAILS_MS
+        var done = 0
+        val need = feed.posts.size
+        val detailed = mutableListOf<ApiPost>()
+        // один сеанс на все посты: челлендж уже пройден
+        val wv = newWebView(context)
+        try {
+            wv.webViewClient = object : WebViewClient() {
+                override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                    view.evaluateJavascript(injectJs, null)
+                }
+                override fun onPageFinished(view: WebView, url: String) {
+                    view.evaluateJavascript(gateJs, null)
+                    view.evaluateJavascript(injectJs, null)
+                }
+            }
+            // контекст: любой URL сайта, API-вызовы идут из него
+            wv.loadUrl("https://betterwaifu.com/explore", mapOf("Accept-Language" to "en-US,en;q=0.9"))
+            val t0 = System.currentTimeMillis()
+            while (System.currentTimeMillis() - t0 < PAGE_TIMEOUT_MS) {
+                delay(500)
+                if (unquote(evalJs(wv, "document.readyState")) == "complete") break
+            }
+            delay(800)
+            evalJs(wv, gateJs)
+            for (post in feed.posts) {
+                if (System.currentTimeMillis() > deadline) { log("details: deadline"); break }
+                val full = fetchPostDetails(wv, post.slug)
+                if (full != null) detailed += full else {
+                    detailed += post // обложка лучше пустоты
+                    log("details: ${post.slug} fail, keep cover")
+                }
+                done++
+                if (done % 5 == 0 || done == need) {
+                    onProgress(done)
+                    log("details: $done/$need")
+                }
+            }
+        } finally {
+            wv.destroy()
+        }
+        log("details done: $done/$need")
+        return feed.copy(posts = detailed)
+    }
+
     /** Один запрос к API из контекста страницы. Вернуть body или null. */
-    private suspend fun fetchApiPage(wv: WebView, cursor: String?): String? {
-        evalJs(wv, "__bwApiResult = null; __bwApiFetch(${if (cursor != null) "'$cursor'" else "null"})")
+    private suspend fun fetchApiPage(wv: WebView, cursor: String?): String? =
+        apiCall(wv, "__bwApiFetch(${if (cursor != null) "'$cursor'" else "null"})")
+
+    /** Полный состав поста по slug (GET /api/posts/<slug>). */
+    suspend fun fetchPostDetails(wv: WebView, slug: String): ApiPost? {
+        val body = apiCall(wv, "__bwPostFetch('$slug')") ?: return null
+        return runCatching {
+            (JSONTokener(body).nextValue() as? JSONObject)?.let { parsePostDetail(it) }
+        }.getOrNull()?.takeIf { it.images.isNotEmpty() }
+    }
+
+    /** Общая труба: JS-вызов + ожидание ответа в __bwApiResult. */
+    private suspend fun apiCall(wv: WebView, call: String): String? {
+        evalJs(wv, "__bwApiResult = null; $call")
         val deadline = System.currentTimeMillis() + API_PAGE_MS
         while (System.currentTimeMillis() < deadline) {
             delay(250)
@@ -212,6 +294,23 @@ object Harvester {
             }
         }
         return null
+    }
+
+    /** Пост из ответа /api/posts/<slug> — полный состав. */
+    private fun parsePostDetail(o: JSONObject): ApiPost {
+        val ia = o.optJSONArray("images") ?: JSONArray()
+        val imgs = (0 until ia.length()).mapNotNull { j ->
+            ia.optJSONObject(j)?.optJSONObject("image")?.optString("imageUrl")?.takeIf { u -> u.isNotEmpty() }
+        }
+        return ApiPost(
+            id = o.optString("id"),
+            slug = o.optString("slug").ifEmpty { o.optString("id") },
+            title = o.optString("title").ifEmpty { "Без названия" },
+            createdAtMs = runCatching { Instant.parse(o.optString("createdAt")).toEpochMilli() }.getOrDefault(0L),
+            author = o.optJSONObject("user")?.optString("username") ?: "",
+            images = imgs,
+            imageCount = o.optInt("imageCount", imgs.size),
+        )
     }
 
     class ApiPage(val posts: List<ApiPost>, val nextCursor: String?)
