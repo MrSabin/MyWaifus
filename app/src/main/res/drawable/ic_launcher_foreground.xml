@@ -1,0 +1,88 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Аниме-девушка: розовые волосы, ахоге, большие бирюзовые глаза, румянец -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- волосы: задний объём -->
+    <path
+        android:fillColor="#B03E6B"
+        android:pathData="M54,11 C31,11 17,29 17,51 C17,67 21,82 28,89 C30,91 33,90 33,87 L33,72 C30,60 32,47 39,41 L69,41 C76,47 78,60 75,72 L75,87 C75,90 78,91 80,89 C87,82 91,67 91,51 C91,29 77,11 54,11 Z" />
+
+    <!-- лицо -->
+    <path
+        android:fillColor="#FFE3D3"
+        android:pathData="M54,25 C41,25 33,37 33,53 C33,69 42,81 54,81 C66,81 75,69 75,53 C75,37 67,25 54,25 Z" />
+
+    <!-- чёлка с прядями -->
+    <path
+        android:fillColor="#E85D92"
+        android:pathData="M31,50 C31,31 41,22 54,22 C67,22 77,31 77,50 C72,44 69,36 64,38 L61,29 L56,40 L52,28 L47,39 L44,30 C40,34 35,42 31,50 Z" />
+
+    <!-- ахоге (торчащая прядь) -->
+    <path
+        android:fillColor="#E85D92"
+        android:pathData="M54,22 C55,15 60,11 65,12 C61,14 59,17 58,23 Z" />
+
+    <!-- блики на волосах -->
+    <path
+        android:fillColor="#F48FB1"
+        android:pathData="M38,30 C42,25 47,23 50,23 C45,26 42,30 40,35 Z" />
+
+    <!-- глаза: радужки -->
+    <path
+        android:fillColor="#1E6E8C"
+        android:pathData="M44.5,54.5 m-5,0 a5,6.5 0 1,1 10,0 a5,6.5 0 1,1 -10,0 Z" />
+    <path
+        android:fillColor="#1E6E8C"
+        android:pathData="M63.5,54.5 m-5,0 a5,6.5 0 1,1 10,0 a5,6.5 0 1,1 -10,0 Z" />
+
+    <!-- зрачки -->
+    <path
+        android:fillColor="#12303C"
+        android:pathData="M44.5,55 m-2.4,0 a2.4,3 0 1,1 4.8,0 a2.4,3 0 1,1 -4.8,0 Z" />
+    <path
+        android:fillColor="#12303C"
+        android:pathData="M63.5,55 m-2.4,0 a2.4,3 0 1,1 4.8,0 a2.4,3 0 1,1 -4.8,0 Z" />
+
+    <!-- блики в глазах -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M46,51.5 m-1.6,0 a1.6,1.6 0 1,1 3.2,0 a1.6,1.6 0 1,1 -3.2,0 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M65,51.5 m-1.6,0 a1.6,1.6 0 1,1 3.2,0 a1.6,1.6 0 1,1 -3.2,0 Z" />
+
+    <!-- ресницы -->
+    <path
+        android:fillColor="#3A2233"
+        android:pathData="M38,49 C40,46 44,45 48,46 C44,47.5 41,49 39.5,51 Z" />
+    <path
+        android:fillColor="#3A2233"
+        android:pathData="M70,49 C68,46 64,45 60,46 C64,47.5 67,49 68.5,51 Z" />
+
+    <!-- румянец -->
+    <path
+        android:fillColor="#FF9DB0"
+        android:fillAlpha="0.75"
+        android:pathData="M38,63.5 m-3.4,0 a3.4,2.2 0 1,1 6.8,0 a3.4,2.2 0 1,1 -6.8,0 Z" />
+    <path
+        android:fillColor="#FF9DB0"
+        android:fillAlpha="0.75"
+        android:pathData="M70,63.5 m-3.4,0 a3.4,2.2 0 1,1 6.8,0 a3.4,2.2 0 1,1 -6.8,0 Z" />
+
+    <!-- улыбка -->
+    <path
+        android:strokeColor="#B0555F"
+        android:strokeWidth="1.6"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000"
+        android:pathData="M50.5,68 C52.5,70.5 55.5,70.5 57.5,68" />
+
+    <!-- заколка-звёздочка -->
+    <path
+        android:fillColor="#FFD166"
+        android:pathData="M73,33 l1.4,3 3.2,0.4 -2.4,2.2 0.7,3.2 -2.9,-1.7 -2.9,1.7 0.7,-3.2 -2.4,-2.2 3.2,-0.4 Z" />
+</vector>
