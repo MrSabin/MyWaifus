@@ -70,6 +70,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             selected.value = emptySet()
             try {
                 val source = SOURCES.first()
+                val firstRun = prefs.lastRefreshAt == 0L
+                // окно сбора: первый запуск — сутки, далее — с прошлого обновления (+1ч запас)
+                val windowMin = if (firstRun) 1440L
+                    else (System.currentTimeMillis() - prefs.lastRefreshAt) / 60000 + 60
                 progress.value = 0f
                 detail.value = "Открываю ${source.name}…"
 
@@ -83,37 +87,56 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
                 val known = dao.allIds().toSet()
                 val fresh = cards.filter { "${source.id}:${it.id}" !in known }
+                detail.value =
+                    "Карточек в ленте: ${cards.size}, новых: ${fresh.size}" +
+                        (if (firstRun) " (первый сбор: последние 24 часа)" else "")
                 if (fresh.isEmpty()) {
-                    detail.value = "Обновлений нет — проверено карточек: ${cards.size}"
                     prefs.lastRefreshAt = System.currentTimeMillis()
                     return@launch
                 }
 
-                detail.value = "Новых постов: ${fresh.size}. Открываю папки…"
                 val entities = mutableListOf<ImageEntity>()
+                val total = fresh.size.coerceAtMost(60)
                 var i = 0
+                var stop = false
                 for (card in fresh) {
+                    if (stop || i >= total) break
                     i++
-                    detail.value = "Папка $i/${fresh.size}: «${card.title.ifEmpty { "без названия" }}»"
-                    val imgs = runCatching {
+                    detail.value = "Папка $i/$total: «${card.title.ifEmpty { "без названия" }}»"
+                    val post = runCatching {
                         Harvester.harvestPost(appContext, source, card.url)
-                    }.getOrDefault(emptyList())
-                    val list = imgs.ifEmpty { listOf(card.img) }
-                    list.forEachIndexed { idx, url ->
-                        val id = if (list.size == 1) "${source.id}:${card.id}"
+                    }.getOrDefault(Harvester.PostContent(emptyList(), null))
+
+                    val ageMin = post.ageMin
+                    if (ageMin != null && ageMin > windowMin) {
+                        // лента отсортирована от новых к старым — дальше идут только старые
+                        stop = true
+                        if (entities.isEmpty() && !firstRun) {
+                            detail.value = "Обновлений нет — проверено карточек: ${cards.size}"
+                            prefs.lastRefreshAt = System.currentTimeMillis()
+                            return@launch
+                        }
+                        break
+                    }
+
+                    val imgs = post.images.ifEmpty { listOf(card.img) }
+                    imgs.forEachIndexed { idx, url ->
+                        val id = if (imgs.size == 1) "${source.id}:${card.id}"
                         else "${source.id}:${card.id}:$idx"
                         entities += ImageEntity(
                             id = id, site = source.id, postId = card.id, postUrl = card.url,
                             imageUrl = url, title = card.title, author = card.author,
                         )
                     }
-                    progress.value = i.toFloat() / fresh.size
+                    progress.value = i.toFloat() / total
                 }
 
-                dao.demoteNew(sessionStart)
-                dao.insertAll(entities)
+                if (entities.isNotEmpty()) {
+                    dao.demoteNew(sessionStart)
+                    dao.insertAll(entities)
+                }
                 prefs.lastRefreshAt = System.currentTimeMillis()
-                detail.value = "Готово: добавлено изображений ${entities.size} из ${fresh.size} постов"
+                detail.value = "Готово: добавлено изображений ${entities.size} (папок: $i)"
             } catch (e: Exception) {
                 detail.value = "Ошибка обновления: ${e.message}"
             } finally {

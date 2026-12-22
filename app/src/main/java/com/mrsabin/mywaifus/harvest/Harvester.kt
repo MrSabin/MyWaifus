@@ -2,12 +2,15 @@ package com.mrsabin.mywaifus.harvest
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import com.mrsabin.mywaifus.sources.Source
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import org.json.JSONArray
+import org.json.JSONObject
 import kotlin.coroutines.resume
 
 /** Одна карточка, извлечённая со страницы. */
@@ -19,6 +22,12 @@ data class Card(
     val author: String,
 )
 
+/** Результат разбора страницы поста. */
+data class PostContent(
+    val images: List<String>,
+    val ageMin: Int?,   // возраст поста в минутах, если удалось определить
+)
+
 /**
  * «Жнец»: грузит страницы сайта во WebView (челленджи защиты проходятся
  * честно, как в браузере), затем исполняет JS-экстрактор источника.
@@ -26,49 +35,43 @@ data class Card(
  */
 object Harvester {
 
-    private const val MAX_TIME_MS = 90_000L
+    private const val PAGE_TIMEOUT_MS = 45_000L
+    private const val MAX_EXPLORE_MS = 120_000L
     private const val POLL_MS = 400L
-    private const val SETTLE_POLLS = 4   // столько опросов подряд результат не менялся = готово
+    private const val SETTLE_POLLS = 4
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun newWebView(context: Context): WebView {
         val wv = WebView(context)
+        wv.layout(0, 0, 1080, 1920)          // «экран», чтобы ленивая загрузка работала
         wv.settings.javaScriptEnabled = true
         wv.settings.domStorageEnabled = true
+        wv.settings.loadsImagesAutomatically = true
         wv.settings.userAgentString =
             "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) " +
                 "Chrome/126.0.0.0 Mobile Safari/537.36"
-        wv.settings.loadsImagesAutomatically = true
+        wv.webChromeClient = WebChromeClient()
         return wv
     }
 
-    /** Загрузить URL и исполнить JS, вернув строку-результат. */
-    suspend fun loadAndExtract(
-        context: Context,
-        url: String,
-        js: String,
-        keepAlive: WebView? = null,
-    ): String {
-        val wv = keepAlive ?: newWebView(context)
-        return suspendCancellableCoroutine { cont ->
-            var done = false
-            wv.webViewClient = object : WebViewClient() {
-                override fun onPageFinished(view: WebView, finishedUrl: String) {
-                    if (done) return
-                    done = true
-                    view.evaluateJavascript(js) { r ->
-                        if (cont.isActive) cont.resume(r ?: "")
-                    }
-                }
+    /** Ждать появления карточек (не раньше конца челленджа/гейтов), исполнить JS. */
+    private suspend fun waitAndExtract(wv: WebView, js: String, minItems: Int): String {
+        val deadline = System.currentTimeMillis() + PAGE_TIMEOUT_MS
+        var result = "null"
+        while (System.currentTimeMillis() < deadline) {
+            delay(500)
+            result = suspendCancellableCoroutine { cont ->
+                wv.evaluateJavascript(js) { cont.resume(it ?: "null") }
             }
-            wv.loadUrl(url, mapOf("Accept-Language" to "en-US,en;q=0.9"))
-            cont.invokeOnCancellation { if (keepAlive == null) wv.destroy() }
+            val n = runCatching { JSONArray(unquote(result)).length() }.getOrDefault(0)
+            if (n >= minItems) return result
         }
+        return result
     }
 
     /**
-     * Сбор ленты: после первой отрисовки ждём, пока экстрактор перестанет
-     * находить новые карточки (SPA дорисовывает сетку). Максимум MAX_TIME_MS.
+     * Сбор ленты: после появления карточек ждём стабилизации (SPA дорисовывает
+     * сетку). Максимум MAX_EXPLORE_MS на всё.
      */
     suspend fun harvestExplore(
         context: Context,
@@ -77,33 +80,39 @@ object Harvester {
     ): List<Card> {
         val wv = newWebView(context)
         try {
-            suspendCancellableCoroutine<Unit> { cont ->
-                wv.webViewClient = object : WebViewClient() {
-                    override fun onPageFinished(view: WebView, finishedUrl: String) {
-                        if (cont.isActive) cont.resume(Unit)
-                    }
+            // возрастной гейт 18+: кликаем «Yes», если он есть
+            wv.webViewClient = object : WebViewClient() {
+                override fun onPageFinished(view: WebView, url: String) {
+                    view.evaluateJavascript(gateJs, null)
                 }
-                wv.loadUrl(source.exploreUrl, mapOf("Accept-Language" to "en-US,en;q=0.9"))
-                cont.invokeOnCancellation { }
             }
+            wv.loadUrl(source.exploreUrl, mapOf("Accept-Language" to "en-US,en;q=0.9"))
 
             var lastJson = "[]"
             var stable = 0
-            val deadline = System.currentTimeMillis() + MAX_TIME_MS
+            var seenAny = false
+            val deadline = System.currentTimeMillis() + MAX_EXPLORE_MS
             while (System.currentTimeMillis() < deadline) {
                 val json = suspendCancellableCoroutine { cont ->
                     wv.evaluateJavascript(source.exploreJs) { cont.resume(it ?: "[]") }
                 }
                 val count = runCatching { JSONArray(unquote(json)).length() }.getOrDefault(0)
-                if (count > 0) onCardsFound(count)
+                if (count > 0) { onCardsFound(count); seenAny = true }
                 if (json == lastJson && count > 0) {
                     stable++
                     if (stable >= SETTLE_POLLS) { lastJson = json; break }
-                } else {
-                    stable = 0
-                }
+                } else stable = 0
                 lastJson = json
                 delay(POLL_MS)
+            }
+            if (!seenAny) {
+                // последняя попытка: страница могла не «проснуться»
+                wv.evaluateJavascript(gateJs, null)
+                delay(2500)
+                val json = suspendCancellableCoroutine { cont ->
+                    wv.evaluateJavascript(source.exploreJs) { cont.resume(it ?: "[]") }
+                }
+                lastJson = json
             }
             return parseCards(lastJson)
         } finally {
@@ -111,23 +120,32 @@ object Harvester {
         }
     }
 
-    /** Открыть страницу поста и извлечь все его картинки. */
-    suspend fun harvestPost(
-        context: Context,
-        source: Source,
-        postUrl: String,
-    ): List<String> {
+    /** Открыть страницу поста и извлечь картинки + возраст поста. */
+    suspend fun harvestPost(context: Context, source: Source, postUrl: String): PostContent {
         val wv = newWebView(context)
         return try {
-            val raw = loadAndExtract(context, postUrl, source.postJs, keepAlive = wv)
-            val arr = runCatching { JSONArray(unquote(raw)) }.getOrNull() ?: return emptyList()
-            (0 until arr.length()).mapNotNull { i ->
-                runCatching { arr.getString(i) }.getOrNull()
+            wv.webViewClient = object : WebViewClient() {
+                override fun onPageFinished(view: WebView, url: String) {
+                    view.evaluateJavascript(gateJs, null)
+                }
             }
+            wv.loadUrl(postUrl, mapOf("Accept-Language" to "en-US,en;q=0.9"))
+            val raw = waitAndExtract(wv, source.postJs, minItems = 1)
+            parsePost(raw)
         } finally {
             wv.destroy()
         }
     }
+
+    private val gateJs = """
+        (function(){
+          var els=[...document.querySelectorAll('a,button')];
+          for (var i=0;i<els.length;i++){
+            if ((els[i].textContent||'').trim().toLowerCase()==='yes'){ els[i].click(); return 'clicked'; }
+          }
+          return 'none';
+        })()
+    """.trimIndent()
 
     private fun unquote(s: String): String =
         if (s.length >= 2 && s.first() == '"' && s.last() == '"') s.substring(1, s.length - 1) else s
@@ -142,4 +160,11 @@ object Harvester {
             Card(id, img, o.optString("url"), o.optString("title"), o.optString("author"))
         }
     }.getOrDefault(emptyList())
+
+    fun parsePost(raw: String): PostContent = runCatching {
+        val o = JSONObject(unquote(raw))
+        val arr = o.optJSONArray("images") ?: JSONArray()
+        val imgs = (0 until arr.length()).mapNotNull { runCatching { arr.getString(it) }.getOrNull() }
+        PostContent(imgs, if (o.isNull("ageMin")) null else o.optInt("ageMin"))
+    }.getOrDefault(PostContent(emptyList(), null))
 }
