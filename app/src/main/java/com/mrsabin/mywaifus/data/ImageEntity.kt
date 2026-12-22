@@ -29,3 +29,10 @@ data class ImageEntity(
     val downloaded: Boolean = false,
     val complete: Boolean = true,    // false = в базе только обложка
 )
+
+/** Чёрный список: удалённые/очищенные посты больше не показываются. */
+@Entity(tableName = "dismissed")
+data class DismissedEntity(
+    @PrimaryKey val id: String,      // "site:postId"
+    val dismissedAt: Long = System.currentTimeMillis(),
+)

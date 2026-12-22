@@ -192,8 +192,7 @@ fun Gallery(vm: MainViewModel) {
                             },
                             onLongClick = { vm.toggleSelect(f) },
                         )
-                    }
-                }
+                    }                }
             }
         }
     }
@@ -366,7 +365,7 @@ fun FolderTile(
                 modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
             )
         }
-        // Счётчик папки / признак неполной (только обложка)
+        // Счётчик папки
         if (folder.isFolder && !selectionMode) {
             Row(
                 Modifier
@@ -379,17 +378,6 @@ fun FolderTile(
                 Icon(Icons.Default.Folder, null, tint = Accent, modifier = Modifier.size(12.dp))
                 Text(" ${folder.images.size}", color = TextMain, fontSize = 11.sp)
             }
-        }
-        if (folder.incomplete && !selectionMode) {
-            Text(
-                "📁+",
-                color = TextMain, fontSize = 11.sp,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(8.dp)
-                    .background(Glass, RoundedCornerShape(8.dp))
-                    .padding(horizontal = 7.dp, vertical = 3.dp),
-            )
         }
         // Чекбокс выбора
         if (selectionMode) {

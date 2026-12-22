@@ -112,7 +112,18 @@ object Harvester {
                 // пока не наберём лимит или не перестанет расти
                 if (maxSeen < CARD_LIMIT) {
                     wv.evaluateJavascript(
-                        "window.scrollTo(0, document.body.scrollHeight)", null
+                        """
+                        (function(){
+                          window.scrollTo(0, document.body.scrollHeight);
+                          var els=[...document.querySelectorAll('*')];
+                          for (var i=0;i<els.length;i++){
+                            var s=getComputedStyle(els[i]);
+                            if ((s.overflowY==='auto'||s.overflowY==='scroll') && els[i].scrollHeight>els[i].clientHeight+50){
+                              els[i].scrollTop=els[i].scrollHeight;
+                            }
+                          }
+                        })()
+                        """.trimIndent(), null
                     )
                 }
                 val json = evalJs(wv, source.exploreJs)

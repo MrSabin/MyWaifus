@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.mrsabin.mywaifus.data.AppDatabase
+import com.mrsabin.mywaifus.data.DismissedEntity
 import com.mrsabin.mywaifus.data.ImageEntity
 import com.mrsabin.mywaifus.data.Prefs
 import com.mrsabin.mywaifus.data.Status
@@ -89,7 +90,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
 
                 val known = dao.allIds().toSet()
-                val fresh = cards.filter { "${source.id}:${it.id}" !in known }
+                val dismissed = dao.allDismissed().toSet()
+                val fresh = cards.filter { key ->
+                    val k = "${source.id}:${key.id}"
+                    k !in known && k !in dismissed
+                }
                 detail.value =
                     "Карточек в ленте: ${cards.size}, новых: ${fresh.size}" +
                         (if (firstRun) " (первый сбор: последние 24 часа)" else "")
@@ -181,28 +186,32 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val keys = selected.value
         if (keys.isEmpty()) return
         viewModelScope.launch {
+            dao.dismissAll(keys.map { DismissedEntity(it) })
             keys.forEach { key ->
                 dao.deletePost(key.substringBefore(":"), key.substringAfter(":"))
             }
             selected.value = emptySet()
-            detail.value = "Удалено из базы: ${keys.size}"
+            detail.value = "Удалено из базы: ${keys.size} (возвращаться не будут)"
         }
     }
 
     /** Удалить одну папку (пост) из базы, напр. из просмотрщика. */
     fun deleteFolder(f: FolderUi) {
         viewModelScope.launch {
+            dao.dismissAll(listOf(DismissedEntity(f.key)))
             dao.deletePost(f.site, f.postId)
             viewer.value = null
             detail.value = "Удалено из базы: «${f.title.ifEmpty { f.postId }}»"
         }
     }
 
-    /** Убрать из базы всё, что не помечено как «new». */
+    /** Убрать из базы всё, что не помечено как «new» — и запомнить в чёрный список. */
     fun cleanup() {
         viewModelScope.launch {
+            val keys = dao.notNewKeys()
+            dao.dismissAll(keys.map { DismissedEntity(it) })
             val n = dao.deleteNotNew()
-            detail.value = "Очистка: удалено из базы $n"
+            detail.value = "Очистка: удалено из базы $n (возвращаться не будут)"
         }
     }
 

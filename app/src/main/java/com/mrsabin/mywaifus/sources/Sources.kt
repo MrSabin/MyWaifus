@@ -17,6 +17,8 @@ data class Source(
 
 private const val BW_EXPLORE_JS = """
 (function(){
+  // форсируем ленивую загрузку
+  document.querySelectorAll('img[loading="lazy"]').forEach(function(i){ i.loading='eager'; });
   var posts={};
   function reg(id,url,img){
     if(!posts[id]) posts[id]={id:id,img:'',url:url,title:'',author:''};
@@ -44,6 +46,12 @@ private const val BW_EXPLORE_JS = """
     var t=(a.textContent||'').trim().replace(/\s+/g,' ');
     if (t && t.length>1 && posts[m[1]] && !posts[m[1]].title) posts[m[1]].title=t.split(' · ')[0];
   });
+  // 2.5) пост-ссылки без картинок: создаем карточку с пустым img
+  document.querySelectorAll('a[href*="/post/"]').forEach(function(a){
+    if (a.querySelector('img')) return;
+    var m=(a.getAttribute('href')||'').match(/post\/([A-Za-z0-9_-]+)/); if(!m) return;
+    if (!posts[m[1]]) posts[m[1]]={id:m[1],img:'',url:a.href.split('?')[0],title:'',author:''};
+  });
   // 3) авторы: от user-ссылки до ближайшего контейнера с post-ссылкой
   document.querySelectorAll('a[href*="/user/"]').forEach(function(a){
     var um=(a.getAttribute('href')||'').match(/user\/([^\/?#]+)/); if(!um) return;
@@ -61,7 +69,8 @@ private const val BW_EXPLORE_JS = """
   var out=[];
   for (var id in posts){
     var c=posts[id];
-    if (!c.img || c.img.indexOf('/app/')>=0) continue;
+    if (!c.img) continue;
+    if (c.img.indexOf('/app/')>=0) continue;
     out.push({id:id,img:c.img,url:c.url,title:c.title,author:c.author});
   }
   return JSON.stringify(out);

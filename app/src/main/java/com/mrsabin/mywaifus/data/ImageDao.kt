@@ -34,6 +34,12 @@ interface ImageDao {
     @Query("DELETE FROM items WHERE site = :site AND postId = :postId")
     suspend fun deletePost(site: String, postId: String)
 
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertDismissed(items: List<DismissedEntity>)
+
+    @Query("SELECT id FROM dismissed")
+    suspend fun allDismissed(): List<String>
+
     /** Убрать из базы всё, что не помечено как новое. */
     @Query("DELETE FROM items WHERE status != 0")
     suspend fun deleteNotNew(): Int
@@ -47,4 +53,14 @@ interface ImageDao {
     /** Обложка получает полную версию изображения (после догрузки состава). */
     @Query("UPDATE items SET imageUrl = :url WHERE id = :id")
     suspend fun updateImageUrl(id: String, url: String)
+
+    @Query("SELECT id FROM dismissed")
+    suspend fun dismissedIds(): List<String>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun dismissAll(items: List<DismissedEntity>)
+
+    /** Ключи постов, которые будут вычищены (чтобы занести их в чёрный список). */
+    @Query("SELECT DISTINCT site || ':' || postId FROM items WHERE status != 0")
+    suspend fun notNewKeys(): List<String>
 }
