@@ -8,6 +8,7 @@ import com.mrsabin.mywaifus.data.DismissedEntity
 import com.mrsabin.mywaifus.data.ImageEntity
 import com.mrsabin.mywaifus.data.Prefs
 import com.mrsabin.mywaifus.data.Status
+import com.mrsabin.mywaifus.harvest.Card
 import com.mrsabin.mywaifus.harvest.ExploreResult
 import com.mrsabin.mywaifus.harvest.Harvester
 import com.mrsabin.mywaifus.harvest.PostContent
