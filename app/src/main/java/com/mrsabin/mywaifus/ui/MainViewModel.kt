@@ -8,6 +8,7 @@ import com.mrsabin.mywaifus.data.ImageEntity
 import com.mrsabin.mywaifus.data.Prefs
 import com.mrsabin.mywaifus.data.Status
 import com.mrsabin.mywaifus.harvest.Harvester
+import com.mrsabin.mywaifus.harvest.PostContent
 import com.mrsabin.mywaifus.sources.SOURCES
 import com.mrsabin.mywaifus.util.Downloader
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -105,7 +106,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     detail.value = "Папка $i/$total: «${card.title.ifEmpty { "без названия" }}»"
                     val post = runCatching {
                         Harvester.harvestPost(appContext, source, card.url)
-                    }.getOrDefault(Harvester.PostContent(emptyList(), null))
+                    }.getOrDefault(PostContent(emptyList(), null))
 
                     val ageMin = post.ageMin
                     if (ageMin != null && ageMin > windowMin) {
