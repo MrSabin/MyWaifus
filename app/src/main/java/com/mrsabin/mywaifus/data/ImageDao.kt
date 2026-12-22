@@ -54,6 +54,10 @@ interface ImageDao {
     @Query("UPDATE items SET imageUrl = :url WHERE id = :id")
     suspend fun updateImageUrl(id: String, url: String)
 
+    /** Счётчик изображений поста (из API ленты, для значка «есть ещё»). */
+    @Query("UPDATE items SET totalImages = :n WHERE site = :site AND postId = :postId")
+    suspend fun updateTotalImages(site: String, postId: String, n: Int)
+
     @Query("SELECT id FROM dismissed")
     suspend fun dismissedIds(): List<String>
 

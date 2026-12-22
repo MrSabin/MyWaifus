@@ -28,6 +28,7 @@ data class ImageEntity(
     val viewedAt: Long = 0,
     val downloaded: Boolean = false,
     val complete: Boolean = true,    // false = в базе только обложка
+    val totalImages: Int = 0,        // imageCount из API: 0/1 = одна, >1 = есть ещё
 )
 
 /** Чёрный список: удалённые/очищенные посты больше не показываются. */

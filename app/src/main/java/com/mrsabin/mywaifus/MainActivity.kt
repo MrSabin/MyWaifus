@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -384,6 +385,20 @@ fun FolderTile(
                 Text(" ${folder.images.size}", color = TextMain, fontSize = 11.sp)
             }
         }
+        // Значок «есть ещё»: в базе обложка, а в посте изображений больше
+        if (folder.totalImages > folder.images.size && !selectionMode) {
+            Row(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(8.dp)
+                    .background(Glass, RoundedCornerShape(8.dp))
+                    .padding(horizontal = 7.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Default.Add, null, tint = Accent, modifier = Modifier.size(12.dp))
+                Text(" ${folder.totalImages}", color = TextMain, fontSize = 11.sp)
+            }
+        }
         // Чекбокс выбора
         if (selectionMode) {
             Box(
@@ -529,18 +544,20 @@ fun Viewer(vm: MainViewModel, folder: FolderUi) {
                 },
                 modifier = Modifier.weight(1f),
             )
-            if (folder.isFolder || folder.incomplete) {
+            if (folder.totalImages > folder.images.size) {
                 ViewerButton(
-                    label = if (folder.incomplete) "Догрузить папку" else "Вся папка",
+                    label = "Догрузить",
+                    primary = false,
+                    icon = { Icon(Icons.Default.Add, null, Modifier.size(16.dp), tint = TextMain) },
+                    onClick = { vm.ensureComplete(folder) },
+                    modifier = Modifier.weight(1f),
+                )
+            } else if (folder.isFolder) {
+                ViewerButton(
+                    label = "Вся папка",
                     primary = false,
                     icon = { Icon(Icons.Default.Folder, null, Modifier.size(16.dp), tint = TextMain) },
-                    onClick = {
-                        if (folder.incomplete) {
-                            vm.ensureComplete(folder)
-                        } else {
-                            vm.download(listOf(folder))
-                        }
-                    },
+                    onClick = { vm.download(listOf(folder)) },
                     modifier = Modifier.weight(1f),
                 )
             }

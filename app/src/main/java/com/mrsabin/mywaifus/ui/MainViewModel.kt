@@ -11,7 +11,6 @@ import com.mrsabin.mywaifus.data.Status
 import com.mrsabin.mywaifus.harvest.ApiPost
 import com.mrsabin.mywaifus.harvest.ApiResult
 import com.mrsabin.mywaifus.harvest.Harvester
-import com.mrsabin.mywaifus.harvest.PostContent
 import com.mrsabin.mywaifus.sources.SOURCES
 import com.mrsabin.mywaifus.util.Downloader
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,6 +33,7 @@ data class FolderUi(
     val isNew: Boolean,
     val isUnrated: Boolean,
     val incomplete: Boolean = false,
+    val totalImages: Int = 0,     // imageCount из API: 0 = неизвестно
 ) {
     val isFolder: Boolean get() = images.size > 1
 }
@@ -123,7 +123,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
                 val entities = mutableListOf<ImageEntity>()
                 for (post in fresh) {
-                    // Папка: API отдаёт все картинки поста сразу — пишем целиком
+                    // В ленте только обложка; полный состав — кнопкой «Догрузить».
                     post.images.forEachIndexed { idx, url ->
                         entities += ImageEntity(
                             id = if (post.images.size == 1) "${source.id}:${post.slug}"
@@ -133,6 +133,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             imageUrl = url, title = post.title, author = post.author,
                             addedAt = post.createdAtMs,
                             complete = true,
+                            totalImages = maxOf(post.imageCount, post.images.size),
                         )
                     }
                 }
@@ -167,29 +168,35 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * Открывает пост-страницу, извлекает все картинки, дописывает в базу.
      */
     fun ensureComplete(f: FolderUi) {
-        if (f.images.firstOrNull()?.complete != false) return
         viewModelScope.launch {
             detail.value = "Собираю состав папки «${f.title.ifEmpty { f.postId }}»…"
             val source = SOURCES.first { it.id == f.site }
-            val post = runCatching {
-                Harvester.harvestPost(appContext, source, f.postUrl)
-            }.getOrDefault(PostContent(emptyList(), null))
-            val imgs = post.images
-            if (imgs.size > 1) {
-                dao.insertAll(imgs.mapIndexed { idx, url ->
-                    ImageEntity(
-                        id = "${f.site}:${f.postId}:$idx",
-                        site = f.site, postId = f.postId, postUrl = f.postUrl,
-                        imageUrl = url, title = f.title, author = f.author,
-                        status = Status.VIEWED, complete = true,
-                    )
-                })
-                imgs.firstOrNull()?.let { dao.updateImageUrl("${f.site}:${f.postId}", it) }
+            val full = runCatching {
+                Harvester.harvestPostApi(appContext, source, f.postId)
+            }.getOrNull()
+            if (full == null || full.images.isEmpty()) {
+                detail.value = "Состав не ответил — попробуйте ещё раз"
+                return@launch
             }
+            val existing = dao.postItems(f.site, f.postId)
+            val newRows = full.images.mapIndexed { idx, url ->
+                ImageEntity(
+                    id = if (full.images.size == 1) "${f.site}:${f.postId}"
+                         else "${f.site}:${f.postId}:$idx",
+                    site = f.site, postId = f.postId, postUrl = f.postUrl,
+                    imageUrl = url, title = full.title, author = full.author,
+                    status = Status.VIEWED, complete = true,
+                    totalImages = maxOf(full.imageCount, full.images.size),
+                    addedAt = existing.firstOrNull()?.addedAt ?: full.createdAtMs,
+                    viewedAt = existing.firstOrNull()?.viewedAt ?: 0L,
+                    downloaded = false,
+                )
+            }
+            dao.insertAll(newRows)
             dao.markPostComplete(f.site, f.postId)
             // перечитать папку из базы и обновить просмотрщик живо
             viewer.value = buildFolder(dao.postItems(f.site, f.postId))
-            detail.value = "Состав папки: ${imgs.size} изображений"
+            detail.value = "Состав папки: ${full.images.size} изображений"
         }
     }
 
@@ -335,6 +342,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             isNew = hasNew,
             isUnrated = !hasNew && rows.any { it.status == Status.UNRATED },
             incomplete = rows.any { !it.complete },
+            totalImages = rows.firstOrNull()?.totalImages ?: 0,
         )
     }
 }

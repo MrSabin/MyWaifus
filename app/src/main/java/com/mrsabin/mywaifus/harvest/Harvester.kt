@@ -62,7 +62,6 @@ object Harvester {
 
     private const val PAGE_TIMEOUT_MS = 45_000L
     private const val MAX_EXPLORE_MS = 240_000L
-    private const val MAX_DETAILS_MS = 600_000L
     private const val API_PAGE_MS = 15_000L
     private const val POLL_MS = 300L
 
@@ -136,29 +135,9 @@ object Harvester {
         onProgress: (Int) -> Unit = {},
         log: (String) -> Unit = {},
     ): ApiResult {
-        val wv = newWebView(context)
+        val wv = openSession(context, source.exploreUrl)
         return try {
-            // 1) открываем страницу ленты: челлендж/гейт проходятся как в браузере
-            wv.webViewClient = object : WebViewClient() {
-                override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
-                    view.evaluateJavascript(injectJs, null)
-                }
-                override fun onPageFinished(view: WebView, url: String) {
-                    view.evaluateJavascript(gateJs, null)
-                    view.evaluateJavascript(injectJs, null)
-                }
-            }
-            wv.loadUrl(source.exploreUrl, mapOf("Accept-Language" to "en-US,en;q=0.9"))
-            val start = System.currentTimeMillis()
-            while (System.currentTimeMillis() - start < PAGE_TIMEOUT_MS) {
-                delay(500)
-                val st = evalJs(wv, "document.readyState")
-                if (unquote(st) == "complete") break
-            }
-            delay(1200)
-            evalJs(wv, gateJs)
-
-            // 2) постранично читаем API до границы снапшота
+            // постранично читаем API до границы снапшота
             val posts = mutableListOf<ApiPost>()
             var cursor: String? = null
             var pages = 0
@@ -205,8 +184,8 @@ object Harvester {
     }
 
     /**
-     * Полный сбор: 1) лента до границы снапшота, 2) догрузка состава каждой
-     * новой папки (один WebView-сеанс, по запросу на пост).
+     * Быстрый сбор: только лента до границы снапшота. У постов в ответе —
+     * обложка и imageCount; полный состав догружается кнопкой «Догрузить».
      */
     suspend fun harvestExplore(
         context: Context,
@@ -215,55 +194,39 @@ object Harvester {
         maxPosts: Int,
         onProgress: (Int) -> Unit = {},
         log: (String) -> Unit = {},
-    ): ApiResult {
-        val feed = harvestExploreApi(context, source, knownPostKeys, maxPosts, onProgress, log)
-        if (feed.posts.isEmpty() || feed.usedFallback) return feed
+    ): ApiResult = harvestExploreApi(context, source, knownPostKeys, maxPosts, onProgress, log)
 
-        // Этап 2: полный состав. API ленты отдаёт только обложку (images.len=1
-        // при imageCount>1), состав приходит с GET /api/posts/<slug>.
-        val deadline = System.currentTimeMillis() + MAX_DETAILS_MS
-        var done = 0
-        val need = feed.posts.size
-        val detailed = mutableListOf<ApiPost>()
-        // один сеанс на все посты: челлендж уже пройден
+    /** Открыть сайт в WebView: челлендж + возрастной гейт, готовый сеанс. */
+    private suspend fun openSession(context: Context, url: String): WebView {
         val wv = newWebView(context)
-        try {
-            wv.webViewClient = object : WebViewClient() {
-                override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
-                    view.evaluateJavascript(injectJs, null)
-                }
-                override fun onPageFinished(view: WebView, url: String) {
-                    view.evaluateJavascript(gateJs, null)
-                    view.evaluateJavascript(injectJs, null)
-                }
+        wv.webViewClient = object : WebViewClient() {
+            override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                view.evaluateJavascript(injectJs, null)
             }
-            // контекст: любой URL сайта, API-вызовы идут из него
-            wv.loadUrl("https://betterwaifu.com/explore", mapOf("Accept-Language" to "en-US,en;q=0.9"))
-            val t0 = System.currentTimeMillis()
-            while (System.currentTimeMillis() - t0 < PAGE_TIMEOUT_MS) {
-                delay(500)
-                if (unquote(evalJs(wv, "document.readyState")) == "complete") break
+            override fun onPageFinished(view: WebView, url: String) {
+                view.evaluateJavascript(gateJs, null)
+                view.evaluateJavascript(injectJs, null)
             }
-            delay(800)
-            evalJs(wv, gateJs)
-            for (post in feed.posts) {
-                if (System.currentTimeMillis() > deadline) { log("details: deadline"); break }
-                val full = fetchPostDetails(wv, post.slug)
-                if (full != null) detailed += full else {
-                    detailed += post // обложка лучше пустоты
-                    log("details: ${post.slug} fail, keep cover")
-                }
-                done++
-                if (done % 5 == 0 || done == need) {
-                    onProgress(done)
-                    log("details: $done/$need")
-                }
-            }
+        }
+        wv.loadUrl(url, mapOf("Accept-Language" to "en-US,en;q=0.9"))
+        val start = System.currentTimeMillis()
+        while (System.currentTimeMillis() - start < PAGE_TIMEOUT_MS) {
+            delay(500)
+            if (unquote(evalJs(wv, "document.readyState")) == "complete") break
+        }
+        delay(1200)
+        evalJs(wv, gateJs)
+        return wv
+    }
+
+    /** Полный состав одного поста: отдельный сеанс, один запрос к API. */
+    suspend fun harvestPostApi(context: Context, source: Source, slug: String): ApiPost? {
+        val wv = openSession(context, "https://betterwaifu.com/explore")
+        return try {
+            fetchPostDetails(wv, slug)
         } finally {
             wv.destroy()
         }
-        log("details done: $done/$need")
-        return feed.copy(posts = detailed)
     }
 
     /** Один запрос к API из контекста страницы. Вернуть body или null. */
