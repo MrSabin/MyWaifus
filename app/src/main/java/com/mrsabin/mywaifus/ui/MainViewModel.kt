@@ -80,9 +80,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 detail.value = "Открываю ${source.name}…"
 
                 val timeline = mutableListOf<String>()
+                val known = dao.allIds().toSet() + dao.allDismissed().toSet()
+                val knownPostKeys = (dao.allIds() + dao.allDismissed())
+                    .mapNotNull {
+                        // ключи постов: "site:postId" или "site:postId:idx"
+                        val parts = it.split(":")
+                        if (parts.size >= 2) "${parts[0]}:${parts[1]}" else null
+                    }
+                    .toSet()
+
                 val result = Harvester.harvestExplore(appContext, source, { n ->
                     detail.value = "Читаю ленту, найдено изображений: $n"
-                }, timeline)
+                }, timeline, knownPostKeys, maxCards = if (firstRun) 300 else 1000)
+
                 val cards = result.cards
                 if (cards.isEmpty()) {
                     detail.value = "Лента пуста или недоступна — отчёт: Download/mywaifus_debug.txt"
@@ -100,7 +110,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     val k = "${source.id}:${card.id}"
                     if (k in known) break
                     fresh.add(card)
-                    if (fresh.size >= 120) break
                 }
                 detail.value =
                     "Карточек в ленте: ${cards.size}, новых: ${fresh.size}" +

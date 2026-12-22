@@ -42,10 +42,9 @@ data class ExploreResult(
 object Harvester {
 
     private const val PAGE_TIMEOUT_MS = 45_000L
-    private const val MAX_EXPLORE_MS = 120_000L
+    private const val MAX_EXPLORE_MS = 180_000L
     private const val POLL_MS = 400L
     private const val SETTLE_POLLS = 8
-    private const val CARD_LIMIT = 120
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun newWebView(context: Context): WebView {
@@ -88,6 +87,8 @@ object Harvester {
         source: Source,
         onCardsFound: (Int) -> Unit = {},
         timeline: MutableList<String> = mutableListOf(),
+        knownPostKeys: Set<String> = emptySet(),
+        maxCards: Int = 1000,
     ): ExploreResult {
         val wv = newWebView(context)
         try {
@@ -109,8 +110,8 @@ object Harvester {
                 val title = evalJs(wv, "document.title")
                 wv.evaluateJavascript(gateJs, null)
                 // лента подгружается бесконечным скроллом — крутим вниз,
-                // пока не наберём лимит или не перестанет расти
-                if (maxSeen < CARD_LIMIT) {
+                // пока не дойдём до границы снапшота или лимита
+                if (count < maxCards) {
                     wv.evaluateJavascript(
                         """
                         (function(){
@@ -127,7 +128,8 @@ object Harvester {
                     )
                 }
                 val json = evalJs(wv, source.exploreJs)
-                val count = runCatching { JSONArray(unquote(json)).length() }.getOrDefault(0)
+                val cardsNow = parseCards(json)
+                val count = cardsNow.size
                 val t = (System.currentTimeMillis() - start) / 1000
                 timeline.add("t=${t}s title=${unquote(title)} cards=$count")
                 if (count > maxSeen) {
@@ -137,7 +139,14 @@ object Harvester {
                 } else {
                     stable++
                 }
-                if (count >= CARD_LIMIT) { lastJson = json; break }
+                // достигли уже известного поста — граница прошлого снапшота
+                if (knownPostKeys.isNotEmpty() &&
+                    cardsNow.any { "${source.id}:${it.id}" in knownPostKeys }
+                ) {
+                    lastJson = json
+                    break
+                }
+                if (count >= maxCards) { lastJson = json; break }
                 if (stable >= SETTLE_POLLS && maxSeen > 0) { lastJson = json; break }
                 lastJson = json
                 delay(POLL_MS)
