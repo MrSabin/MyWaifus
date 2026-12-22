@@ -89,11 +89,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     return@launch
                 }
 
-                val known = dao.allIds().toSet()
-                val dismissed = dao.allDismissed().toSet()
-                val fresh = cards.filter { key ->
-                    val k = "${source.id}:${key.id}"
-                    k !in known && k !in dismissed
+                val known = dao.allIds().toSet() + dao.allDismissed().toSet()
+
+                // Лента отсортирована «новые сверху». Берём карточки до первого
+                // уже известного поста — старьё, которое ниже, не трогаем.
+                // Первый запуск: база пуста, поэтому берём всё, что в ленте.
+                val fresh = mutableListOf<Card>()
+                for (card in cards) {
+                    val k = "${source.id}:${card.id}"
+                    if (k in known) break
+                    fresh.add(card)
+                    if (fresh.size >= 120) break
                 }
                 detail.value =
                     "Карточек в ленте: ${cards.size}, новых: ${fresh.size}" +
@@ -104,13 +110,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
 
                 // Быстрый сбор: папки записываем одной обложкой, полный состав
-                // докачивается при открытии папки. Пост-страницы не открываем.
-                val windowMin = if (firstRun) 1440L else Long.MAX_VALUE
+                // докачивается кнопкой «Догрузить папку». Пост-страницы не открываем.
                 val entities = mutableListOf<ImageEntity>()
-                var i = 0
                 for (card in fresh) {
-                    i++
-                    if (i > 80) break
                     entities += ImageEntity(
                         id = "${source.id}:${card.id}",
                         site = source.id, postId = card.id, postUrl = card.url,
@@ -134,7 +136,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun openFolder(f: FolderUi) {
         viewModelScope.launch { dao.markPostViewed(f.site, f.postId, System.currentTimeMillis()) }
         viewer.value = f
-        ensureComplete(f)
     }
 
     /**

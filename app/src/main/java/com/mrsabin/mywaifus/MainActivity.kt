@@ -365,8 +365,8 @@ fun FolderTile(
                 modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
             )
         }
-        // Счётчик папки
-        if (folder.isFolder && !selectionMode) {
+        // Счётчик папки — только у папок с реальным составом (>1 изображения)
+        if (folder.images.size > 1 && !selectionMode) {
             Row(
                 Modifier
                     .align(Alignment.TopEnd)
