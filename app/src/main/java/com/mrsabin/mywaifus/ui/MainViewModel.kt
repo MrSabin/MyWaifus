@@ -241,8 +241,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             timeline.forEach { sb.appendLine("  $it") }
             r.debugJson?.let { raw ->
                 runCatching {
-                    val j = if (raw.length >= 2 && raw.first() == '"' && raw.last() == '"')
-                        raw.substring(1, raw.length - 1) else raw
+                    val j = Harvester.unquoteForDebug(raw)
                     val o = org.json.JSONObject(j)
                     sb.appendLine("url: ${o.optString("url")}")
                     sb.appendLine("title: ${o.optString("title")}")

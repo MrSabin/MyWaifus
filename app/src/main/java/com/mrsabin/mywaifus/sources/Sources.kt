@@ -17,30 +17,53 @@ data class Source(
 
 private const val BW_EXPLORE_JS = """
 (function(){
-  document.querySelectorAll('img[loading="lazy"]').forEach(function(i){ i.loading='eager'; });
-  var titles={}, authors={};
+  var posts={};
+  function reg(id,url,img){
+    if(!posts[id]) posts[id]={id:id,img:'',url:url,title:'',author:''};
+    if(img && !posts[id].img) posts[id].img=img;
+  }
+  // 1) картинки карточек: поднимаемся от img до ближайшего контейнера с post-ссылкой
+  document.querySelectorAll('img').forEach(function(im){
+    var src=im.currentSrc||im.src||'';
+    if (src.indexOf('image.betterwaifu.com')<0) return;
+    if (src.indexOf('/app/')>=0) return;
+    var p=im;
+    for (var k=0;k<7 && p;k++,p=p.parentElement){
+      var pa=p.querySelectorAll ? p.querySelectorAll('a[href*="/post/"]') : [];
+      if (pa.length){
+        var m=(pa[0].getAttribute('href')||'').match(/post\/([A-Za-z0-9_-]+)/);
+        if (m) reg(m[1], pa[0].href.split('?')[0], src);
+        break;
+      }
+    }
+  });
+  // 2) заголовки: текстовые post-ссылки (без img внутри)
   document.querySelectorAll('a[href*="/post/"]').forEach(function(a){
     if (a.querySelector('img')) return;
     var m=(a.getAttribute('href')||'').match(/post\/([A-Za-z0-9_-]+)/); if(!m) return;
     var t=(a.textContent||'').trim().replace(/\s+/g,' ');
-    if (t && t.length>1 && !titles[m[1]]) titles[m[1]]=t.split(' · ')[0];
-    var p=a.closest('h3')||a.parentElement;
-    for (var k=0;k<3 && p;k++,p=p.parentElement){
-      var u=p.querySelector ? p.querySelector('a[href*="/user/"]') : null;
-      if (u){ var um=(u.getAttribute('href')||'').match(/user\/([^\/?#]+)/);
-        if(um){ authors[m[1]]=decodeURIComponent(um[1]); break; } }
+    if (t && t.length>1 && posts[m[1]] && !posts[m[1]].title) posts[m[1]].title=t.split(' · ')[0];
+  });
+  // 3) авторы: от user-ссылки до ближайшего контейнера с post-ссылкой
+  document.querySelectorAll('a[href*="/user/"]').forEach(function(a){
+    var um=(a.getAttribute('href')||'').match(/user\/([^\/?#]+)/); if(!um) return;
+    var name=decodeURIComponent(um[1]);
+    var p=a;
+    for (var k=0;k<7 && p;k++,p=p.parentElement){
+      var pa=p.querySelectorAll ? p.querySelectorAll('a[href*="/post/"]') : [];
+      if (pa.length){
+        var m2=(pa[0].getAttribute('href')||'').match(/post\/([A-Za-z0-9_-]+)/);
+        if (m2 && posts[m2[1]] && !posts[m2[1]].author) posts[m2[1]].author=name;
+        break;
+      }
     }
   });
-  var out=[], seen={};
-  document.querySelectorAll('a[href*="/post/"]').forEach(function(a){
-    var href=(a.href||'').split('?')[0];
-    var m=href.match(/post\/([A-Za-z0-9_-]+)/); if(!m||seen[m[1]])return;
-    var img=a.querySelector('img'); var src=img?(img.currentSrc||img.src||''):'';
-    if (src.indexOf('image.betterwaifu.com')<0) return;
-    if (src.indexOf('/app/')>=0) return;
-    seen[m[1]]=1;
-    out.push({id:m[1], img:src, url:href, title:titles[m[1]]||'', author:authors[m[1]]||''});
-  });
+  var out=[];
+  for (var id in posts){
+    var c=posts[id];
+    if (!c.img || c.img.indexOf('/app/')>=0) continue;
+    out.push({id:id,img:c.img,url:c.url,title:c.title,author:c.author});
+  }
   return JSON.stringify(out);
 })()
 """

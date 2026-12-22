@@ -180,8 +180,12 @@ object Harvester {
         })()
     """.trimIndent()
 
-    private fun unquote(s: String): String =
-        if (s.length >= 2 && s.first() == '"' && s.last() == '"') s.substring(1, s.length - 1) else s
+    /** Разворачивание JSON-строки, которую вернул evaluateJavascript ("…\"…\"…"). */
+    private fun unquote(s: String): String = runCatching {
+        if (s.length >= 2 && s.first() == '"' && s.last() == '"')
+            org.json.JSONTokener(s).nextValue() as? String ?: s
+        else s
+    }.getOrDefault(s)
 
     fun parseCards(json: String): List<Card> = runCatching {
         val arr = JSONArray(unquote(json))
@@ -194,10 +198,12 @@ object Harvester {
         }
     }.getOrDefault(emptyList())
 
+    /** Публичная обёртка распаковки для отчёта. */
+    fun unquoteForDebug(s: String): String = unquote(s)
+
     fun parsePost(raw: String): PostContent = runCatching {
         val o = JSONObject(unquote(raw))
         val arr = o.optJSONArray("images") ?: JSONArray()
         val imgs = (0 until arr.length()).mapNotNull { runCatching { arr.getString(it) }.getOrNull() }
         PostContent(imgs, if (o.isNull("ageMin")) null else o.optInt("ageMin"))
-    }.getOrDefault(PostContent(emptyList(), null))
-}
+    }.getOrDefault(PostContent(emptyList(), null))}
