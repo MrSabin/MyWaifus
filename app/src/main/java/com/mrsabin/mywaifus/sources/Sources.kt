@@ -21,7 +21,7 @@ private const val BW_EXPLORE_JS = """
   document.querySelectorAll('img[loading="lazy"]').forEach(function(i){ i.loading='eager'; });
   var posts={};
   function reg(id,url,img){
-    if(!posts[id]) posts[id]={id:id,img:'',url:url,title:'',author:''};
+    if(!posts[id]) posts[id]={id:id,img:'',url:url,title:'',author:'',ageMin:null};
     if(img && !posts[id].img) posts[id].img=img;
   }
   // 1) картинки карточек: поднимаемся от img до ближайшего контейнера с post-ссылкой
@@ -34,7 +34,10 @@ private const val BW_EXPLORE_JS = """
       var pa=p.querySelectorAll ? p.querySelectorAll('a[href*="/post/"]') : [];
       if (pa.length){
         var m=(pa[0].getAttribute('href')||'').match(/post\/([A-Za-z0-9_-]+)/);
-        if (m) reg(m[1], pa[0].href.split('?')[0], src);
+        if (m) {
+          reg(m[1], pa[0].href.split('?')[0], src);
+          if (posts[m[1]].ageMin==null) posts[m[1]].ageMin=ageOfContainer(p);
+        }
         break;
       }
     }
@@ -66,14 +69,38 @@ private const val BW_EXPLORE_JS = """
       }
     }
   });
+  // 2.6) дата поста: time[datetime] или "N m/h/d ago" внутри контейнера карточки
+  function cardContainer(el){
+    var p=el;
+    for (var k=0;k<8 && p;k++,p=p.parentElement){
+      if (p.querySelectorAll && p.querySelectorAll('a[href*="/post/"]').length) return p;
+    }
+    return null;
+  }
+  function ageOfContainer(c){
+    if (!c) return null;
+    var t=c.querySelector('time[datetime]');
+    if (t){
+      var d=Date.parse(t.getAttribute('datetime'));
+      if (!isNaN(d)) return Math.max(0, Math.round((Date.now()-d)/60000));
+    }
+    var m=(c.innerText||'').match(/(\d+)\s*(s|sec|m|min|h|hr|d|day|w|week|mo|month)s?\s+ago/i);
+    if (m){
+      var v=parseInt(m[1],10), u=m[2].toLowerCase().charAt(0);
+      var k=u==='s'?0: u==='m'?1: u==='h'?60: u==='d'?1440: u==='w'?10080: 43200;
+      return v*k;
+    }
+    return null;
+  }
   var out=[];
   for (var id in posts){
     var c=posts[id];
     if (!c.img) continue;
     if (c.img.indexOf('/app/')>=0) continue;
-    out.push({id:id,img:c.img,url:c.url,title:c.title,author:c.author});
+    out.push({id:id,img:c.img,url:c.url,title:c.title,author:c.author,ageMin:c.ageMin});
   }
-  return JSON.stringify(out);
+  var stats={postLinks:document.querySelectorAll('a[href*="/post/"]').length};
+  return JSON.stringify({cards:out, postLinks:stats.postLinks});
 })()
 """
 

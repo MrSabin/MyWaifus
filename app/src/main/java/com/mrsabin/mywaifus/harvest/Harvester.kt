@@ -20,6 +20,7 @@ data class Card(
     val url: String,
     val title: String,
     val author: String,
+    val ageMin: Int? = null,   // возраст поста в минутах (если удалось определить)
 )
 
 /** Результат разбора страницы поста. */
@@ -130,9 +131,10 @@ object Harvester {
                 }
                 val json = evalJs(wv, source.exploreJs)
                 val cardsNow = parseCards(json)
-                val count = cardsNow.size
+                count = cardsNow.size
+                val pl = postLinks(json)
                 val t = (System.currentTimeMillis() - start) / 1000
-                timeline.add("t=${t}s title=${unquote(title)} cards=$count")
+                timeline.add("t=${t}s title=${unquote(title)} cards=$count postLinks=$pl")
                 if (count > maxSeen) {
                     maxSeen = count
                     onCardsFound(count)
@@ -148,7 +150,9 @@ object Harvester {
                     break
                 }
                 if (count >= maxCards) { lastJson = json; break }
-                if (stable >= SETTLE_POLLS && maxSeen > 0) { lastJson = json; break }
+                // всё видно: у каждой пост-ссылки есть картинка и счётчик не растёт
+                if (pl > 0 && count >= pl && stable >= 16) { lastJson = json; break }
+                if (stable >= 30 && maxSeen > 0) { lastJson = json; break }
                 lastJson = json
                 delay(POLL_MS)
             }
@@ -216,15 +220,30 @@ object Harvester {
     }.getOrDefault(s)
 
     fun parseCards(json: String): List<Card> = runCatching {
-        val arr = JSONArray(unquote(json))
+        val root = org.json.JSONTokener(unquote(json)).nextValue()
+        // новый формат: {cards:[...], postLinks:n}; старый: [...]
+        val arr = when (root) {
+            is JSONObject -> root.optJSONArray("cards") ?: JSONArray()
+            is JSONArray -> root
+            else -> JSONArray()
+        }
         (0 until arr.length()).mapNotNull { i ->
             val o = arr.optJSONObject(i) ?: return@mapNotNull null
             val id = o.optString("id")
             val img = o.optString("img")
             if (id.isEmpty() || img.isEmpty()) return@mapNotNull null
-            Card(id, img, o.optString("url"), o.optString("title"), o.optString("author"))
+            Card(
+                id, img, o.optString("url"), o.optString("title"), o.optString("author"),
+                if (o.isNull("ageMin")) null else o.optInt("ageMin"),
+            )
         }
     }.getOrDefault(emptyList())
+
+    /** Число пост-ссылок на странице (для диагностики). */
+    fun postLinks(json: String): Int = runCatching {
+        val root = org.json.JSONTokener(unquote(json)).nextValue()
+        if (root is JSONObject) root.optInt("postLinks") else 0
+    }.getOrDefault(0)
 
     /** Публичная обёртка распаковки для отчёта. */
     fun unquoteForDebug(s: String): String = unquote(s)

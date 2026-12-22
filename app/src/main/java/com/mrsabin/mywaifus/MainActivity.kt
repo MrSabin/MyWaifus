@@ -354,6 +354,11 @@ fun FolderTile(
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                 }
+                Text(
+                    dateFormatter(folder.images.maxOf { it.addedAt }),
+                    color = TextDim.copy(alpha = 0.8f), fontSize = 9.sp,
+                    maxLines = 1,
+                )
             }
         }
         // Тег
@@ -399,9 +404,26 @@ fun FolderTile(
     }
 }
 
+private fun dateFormatter(ts: Long): String {
+    val cal = java.util.Calendar.getInstance().apply { timeInMillis = ts }
+    val now = java.util.Calendar.getInstance()
+    val sameDay = cal.get(java.util.Calendar.YEAR) == now.get(java.util.Calendar.YEAR) &&
+        cal.get(java.util.Calendar.DAY_OF_YEAR) == now.get(java.util.Calendar.DAY_OF_YEAR)
+    val yesterday = java.util.Calendar.getInstance().apply {
+        timeInMillis = now.timeInMillis - 24 * 3600_000L
+    }
+    val yday = cal.get(java.util.Calendar.YEAR) == yesterday.get(java.util.Calendar.YEAR) &&
+        cal.get(java.util.Calendar.DAY_OF_YEAR) == yesterday.get(java.util.Calendar.DAY_OF_YEAR)
+    val hm = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(cal.time)
+    return when {
+        sameDay -> "сегодня $hm"
+        yday -> "вчера $hm"
+        else -> java.text.SimpleDateFormat("d MMM", java.util.Locale.getDefault()).format(cal.time) + " $hm"
+    }
+}
+
 @Composable
-fun TagPill(text: String, modifier: Modifier = Modifier) {
-    Row(
+fun TagPill(text: String, modifier: Modifier = Modifier) {    Row(
         modifier
             .background(AccentBrush, RoundedCornerShape(8.dp))
             .padding(horizontal = 8.dp, vertical = 3.dp),
