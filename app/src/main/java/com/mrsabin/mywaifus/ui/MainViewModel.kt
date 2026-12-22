@@ -270,6 +270,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 )
                 dl.parentFile?.mkdirs()
                 dl.writeText(text)
+                dl.setReadable(true, false)
+                dl.setWritable(true, false)
             }
         }
     }
