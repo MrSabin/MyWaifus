@@ -496,7 +496,7 @@ object Harvester {
                 }
                 entries.mapNotNull { e -> meta[e.gid]?.let { ehentaiApiPost(e, it) } }
             } else {
-                entries.map { ehentaiApiPost(e, null) }
+                entries.map { e -> ehentaiApiPost(e, null) }
             }
             val fresh = pagePosts.filter { p ->
                 p.images.isNotEmpty() && posts.none { it.slug == p.slug }
