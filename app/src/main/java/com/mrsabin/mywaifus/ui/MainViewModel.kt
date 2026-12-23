@@ -12,7 +12,9 @@ import com.mrsabin.mywaifus.harvest.ApiPost
 import com.mrsabin.mywaifus.harvest.ApiResult
 import com.mrsabin.mywaifus.harvest.Harvester
 import com.mrsabin.mywaifus.sources.SOURCES
+import com.mrsabin.mywaifus.sources.SourceApi
 import com.mrsabin.mywaifus.util.Downloader
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -39,6 +41,13 @@ data class FolderUi(
     val isFolder: Boolean get() = images.size > 1
 }
 
+/** Настройки сбора для выбранного сервиса. */
+data class ServiceSettings(
+    val useApi: Boolean = true,
+    val useParser: Boolean = false,
+    val apiAttempts: Int = 3,
+)
+
 class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val dao = AppDatabase.get(app).dao()
@@ -51,6 +60,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Выбранная вкладка-сервис. По умолчанию первый источник. */
     val selectedSite = MutableStateFlow(SOURCES.first().id)
+
+    val settings = MutableStateFlow(loadSettings(selectedSite.value))
+
+    private fun loadSettings(site: String) = ServiceSettings(
+        useApi = prefs.useApiFor(site),
+        useParser = prefs.useParserFor(site),
+        apiAttempts = prefs.apiAttemptsFor(site),
+    )
 
     val folders: StateFlow<List<FolderUi>> =
         combine(items, selectedSite) { list, site ->
@@ -69,10 +86,39 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun selectSite(siteId: String) {
         if (selectedSite.value == siteId) return
         selectedSite.value = siteId
+        settings.value = loadSettings(siteId)
         selected.value = emptySet()
         if (!busy.value) {
             detail.value = "Нажмите «Обновить», чтобы собрать новое из этого сервиса"
         }
+    }
+
+    private fun activeSourceIsBetterWaifu(): Boolean =
+        SOURCES.firstOrNull { it.id == selectedSite.value }?.api == SourceApi.BETTERWAIFU
+
+    fun setUseApi(enabled: Boolean) {
+        if (!activeSourceIsBetterWaifu()) return
+        val site = selectedSite.value
+        val useParser = if (!enabled && !prefs.useParserFor(site)) true else prefs.useParserFor(site)
+        prefs.setUseApiFor(site, enabled)
+        prefs.setUseParserFor(site, useParser)
+        settings.value = loadSettings(site)
+    }
+
+    fun setUseParser(enabled: Boolean) {
+        if (!activeSourceIsBetterWaifu()) return
+        val site = selectedSite.value
+        val useApi = if (!enabled && !prefs.useApiFor(site)) true else prefs.useApiFor(site)
+        prefs.setUseParserFor(site, enabled)
+        prefs.setUseApiFor(site, useApi)
+        settings.value = loadSettings(site)
+    }
+
+    fun setApiAttempts(n: Int) {
+        if (!activeSourceIsBetterWaifu()) return
+        val site = selectedSite.value
+        prefs.setApiAttemptsFor(site, n)
+        settings.value = loadSettings(site)
     }
 
     val busy = MutableStateFlow(false)
@@ -109,23 +155,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     .toSet()
                 val maxPosts = if (firstRun) 600 else 1000
 
-                // Основной путь: JSON-API сайта из контекста WebView
-                // (лента → граница снапшота → догрузка состава каждой новой папки)
-                var api = runCatching {
-                    Harvester.harvestExplore(appContext, source, knownPostKeys, maxPosts, { n ->
-                        detail.value = "Собираю ленту и состав: $n постов"
-                    }, { l -> logs.add(l) })
-                }.getOrNull()
-
-                // Запасной путь: DOM-скрейпинг
-                if (api == null || api.posts.isEmpty()) {
-                    detail.value = "API недоступен, пробую скрейпинг…"
-                    api = runCatching {
-                        Harvester.harvestExploreDom(appContext, source, knownPostKeys, maxPosts, { n ->
-                            detail.value = "Читаю ленту: $n"
-                        }, { l -> logs.add(l) })
-                    }.getOrDefault(ApiResult(emptyList<ApiPost>(), 0, "error", "оба пути не сработали"))
-                }
+                val apiResult = fetchExplore(source, knownPostKeys, maxPosts, logs)
+                val api: ApiResult = apiResult ?: return@launch
 
                 val posts = api.posts
                 if (posts.isEmpty()) {
@@ -176,6 +207,90 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * Сбор ленты с учётом настроек API/парсера.
+     * Возвращает null, если API недоступен после N попыток и парсер выключен.
+     */
+    private suspend fun fetchExplore(
+        source: com.mrsabin.mywaifus.sources.Source,
+        knownPostKeys: Set<String>,
+        maxPosts: Int,
+        logs: MutableList<String>,
+    ): ApiResult? {
+        val st = if (source.api == SourceApi.BETTERWAIFU) loadSettings(source.id)
+        else ServiceSettings()
+
+        // AIBooru: прямой API, без ретраев и настроек BetterWaifu.
+        if (source.api != SourceApi.BETTERWAIFU) {
+            var api = runCatching {
+                Harvester.harvestExplore(appContext, source, knownPostKeys, maxPosts, { n ->
+                    detail.value = "Собираю ленту: $n постов"
+                }, { l -> logs.add(l) })
+            }.getOrNull()
+            if (api == null || api.posts.isEmpty()) {
+                detail.value = "API недоступен, пробую скрейпинг…"
+                api = runCatching {
+                    Harvester.harvestExploreDom(appContext, source, knownPostKeys, maxPosts, { n ->
+                        detail.value = "Читаю ленту: $n"
+                    }, { l -> logs.add(l) })
+                }.getOrDefault(ApiResult(emptyList<ApiPost>(), 0, "error", "оба пути не сработали"))
+            }
+            return api
+        }
+
+        var api: ApiResult? = null
+        var lastError = "API недоступен"
+
+        if (st.useApi) {
+            for (attempt in 1..st.apiAttempts) {
+                detail.value = if (st.apiAttempts > 1)
+                    "API ${source.name}: попытка $attempt/${st.apiAttempts}…"
+                else "Открываю ${source.name} (API)…"
+                val res = runCatching {
+                    Harvester.harvestExplore(appContext, source, knownPostKeys, maxPosts, { n ->
+                        detail.value = "API ${source.name}: $n постов" +
+                            if (st.apiAttempts > 1) " (попытка $attempt/${st.apiAttempts})" else ""
+                    }, { l -> logs.add(l) })
+                }.getOrNull()
+                val ok = res != null && res.error == null && (res.posts.isNotEmpty() || res.stoppedBy != "error")
+                if (ok) {
+                    api = res
+                    break
+                }
+                lastError = res?.error ?: "нет ответа"
+                logs.add("api attempt $attempt/${st.apiAttempts} failed: $lastError")
+                if (attempt < st.apiAttempts) delay(1500)
+            }
+            if (api == null) {
+                if (!st.useParser) {
+                    detail.value = "API ${source.name} недоступен после ${st.apiAttempts} попыток. " +
+                        "Парсер отключён в настройках."
+                    saveDebugReport(
+                        source, logs,
+                        ApiResult(emptyList(), 0, "error", "API недоступен после ${st.apiAttempts} попыток: $lastError"),
+                        emptyList(),
+                    )
+                    return null
+                }
+                detail.value = "API недоступен после ${st.apiAttempts} попыток, запускаю парсер…"
+            }
+        }
+
+        if (api == null) {
+            if (!st.useParser) {
+                detail.value = "Сбор отключён: включите API или парсер в настройках"
+                return null
+            }
+            detail.value = "Читаю ленту парсером…"
+            api = runCatching {
+                Harvester.harvestExploreDom(appContext, source, knownPostKeys, maxPosts, { n ->
+                    detail.value = "Читаю ленту: $n"
+                }, { l -> logs.add(l) })
+            }.getOrDefault(ApiResult(emptyList(), 0, "error", "парсер не сработал"))
+        }
+        return api
+    }
+
     /** Открыть папку: тег «new» снимается у всего поста (просмотр). */
     fun openFolder(f: FolderUi) {
         viewModelScope.launch { dao.markPostViewed(f.site, f.postId, System.currentTimeMillis()) }
@@ -190,9 +305,49 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             detail.value = "Собираю состав папки «${f.title.ifEmpty { f.postId }}»…"
             val source = SOURCES.first { it.id == f.site }
-            val full = runCatching {
-                Harvester.harvestPostApi(appContext, source, f.postId)
-            }.getOrNull()
+            val st = if (source.api == SourceApi.BETTERWAIFU) loadSettings(source.id)
+            else ServiceSettings()
+
+            var full: ApiPost? = null
+            if (source.api != SourceApi.BETTERWAIFU || st.useApi) {
+                val attempts = if (source.api == SourceApi.BETTERWAIFU) st.apiAttempts else 1
+                for (attempt in 1..attempts) {
+                    detail.value = if (attempts > 1)
+                        "Состав папки (API, попытка $attempt/$attempts)…"
+                    else "Собираю состав папки «${f.title.ifEmpty { f.postId }}»…"
+                    full = runCatching {
+                        Harvester.harvestPostApi(appContext, source, f.postId)
+                    }.getOrNull()
+                    if (full != null && full.images.isNotEmpty()) break
+                    if (attempt < attempts) delay(1200)
+                }
+            }
+
+            if ((full == null || full.images.isEmpty()) && source.api == SourceApi.BETTERWAIFU) {
+                if (st.useParser) {
+                    detail.value = "API недоступен, читаю пост парсером…"
+                    val dom = runCatching {
+                        Harvester.harvestPost(appContext, source, f.postUrl)
+                    }.getOrNull()
+                    if (dom != null && dom.images.isNotEmpty()) {
+                        val existing = dao.postItems(f.site, f.postId).firstOrNull()
+                        full = ApiPost(
+                            id = f.postId,
+                            slug = f.postId,
+                            title = f.title.ifEmpty { "Без названия" },
+                            createdAtMs = existing?.addedAt ?: System.currentTimeMillis(),
+                            author = f.author,
+                            images = dom.images,
+                            imageCount = dom.images.size,
+                        )
+                    }
+                } else {
+                    detail.value = "API ${source.name} недоступен после ${st.apiAttempts} попыток. " +
+                        "Парсер отключён в настройках."
+                    return@launch
+                }
+            }
+
             if (full == null || full.images.isEmpty()) {
                 detail.value = "Состав не ответил — попробуйте ещё раз"
                 return@launch

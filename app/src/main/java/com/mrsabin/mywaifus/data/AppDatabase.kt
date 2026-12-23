@@ -33,4 +33,21 @@ class Prefs(context: Context) {
     fun setLastRefreshAtFor(site: String, v: Long) {
         sp.edit().putLong("last_refresh_$site", v).apply()
     }
+
+    // Настройки сбора по сервису: API / парсер / число попыток API.
+    fun useApiFor(site: String): Boolean = sp.getBoolean("use_api_$site", true)
+    fun setUseApiFor(site: String, v: Boolean) {
+        sp.edit().putBoolean("use_api_$site", v).apply()
+    }
+
+    fun useParserFor(site: String): Boolean = sp.getBoolean("use_parser_$site", false)
+    fun setUseParserFor(site: String, v: Boolean) {
+        sp.edit().putBoolean("use_parser_$site", v).apply()
+    }
+
+    fun apiAttemptsFor(site: String): Int =
+        sp.getInt("api_attempts_$site", 3).coerceIn(1, 10)
+    fun setApiAttemptsFor(site: String, v: Int) {
+        sp.edit().putInt("api_attempts_$site", v.coerceIn(1, 10)).apply()
+    }
 }

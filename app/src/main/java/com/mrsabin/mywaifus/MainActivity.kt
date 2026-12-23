@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.FiberNew
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.*
@@ -47,6 +48,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import com.mrsabin.mywaifus.sources.SOURCES
+import com.mrsabin.mywaifus.sources.SourceApi
 import com.mrsabin.mywaifus.ui.FolderUi
 import com.mrsabin.mywaifus.ui.MainViewModel
 
@@ -107,7 +109,9 @@ fun Gallery(vm: MainViewModel) {
     val selectedSite by vm.selectedSite.collectAsState()
     val newCount by vm.newCount.collectAsState()
     val unratedCount by vm.unratedCount.collectAsState()
+    val settings by vm.settings.collectAsState()
     var confirmCleanup by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
     val selectionMode = selected.isNotEmpty()
 
     Box(Modifier.fillMaxSize()) {
@@ -166,6 +170,9 @@ fun Gallery(vm: MainViewModel) {
                     }
                 }
                 Spacer(Modifier.weight(1f))
+                IconButton(onClick = { showSettings = true }) {
+                    Icon(Icons.Default.Settings, "Настройки", tint = TextDim)
+                }
                 IconButton(onClick = { confirmCleanup = true }) {
                     Icon(Icons.Default.DeleteSweep, "Очистить не новые", tint = TextDim)
                 }
@@ -307,6 +314,87 @@ fun Gallery(vm: MainViewModel) {
             },
         )
     }
+
+    if (showSettings) {
+        val src = SOURCES.firstOrNull { it.id == selectedSite }
+        AlertDialog(
+            onDismissRequest = { showSettings = false },
+            containerColor = Surface2,
+            title = { Text("Настройки: ${src?.name ?: ""}", color = TextMain) },
+            text = {
+                Column {
+                    if (src?.api == SourceApi.BETTERWAIFU) {
+                        SettingSwitchRow(
+                            label = "Использовать API",
+                            checked = settings.useApi,
+                            onCheckedChange = { vm.setUseApi(it) },
+                        )
+                        SettingSwitchRow(
+                            label = "Использовать парсер",
+                            checked = settings.useParser,
+                            onCheckedChange = { vm.setUseParser(it) },
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "Попыток API: ${settings.apiAttempts}",
+                            color = TextMain, fontSize = 14.sp,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedButton(
+                                onClick = { vm.setApiAttempts(settings.apiAttempts - 1) },
+                                enabled = settings.apiAttempts > 1,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                            ) { Text("−") }
+                            Spacer(Modifier.width(12.dp))
+                            Text("${settings.apiAttempts}", color = TextMain, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.width(12.dp))
+                            OutlinedButton(
+                                onClick = { vm.setApiAttempts(settings.apiAttempts + 1) },
+                                enabled = settings.apiAttempts < 10,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                            ) { Text("+") }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            "Если API не ответит после указанного числа попыток: при включённом парсере — переход на парсер, иначе сообщение об ошибке. Автоперехода на парсер без его включения нет.",
+                            color = TextDim, fontSize = 12.sp, lineHeight = 16.sp,
+                        )
+                    } else {
+                        Text(
+                            "Для этого сервиса используется API; дополнительных настроек нет.",
+                            color = TextDim, fontSize = 13.sp,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSettings = false }) { Text("Готово", color = Accent) }
+            },
+        )
+    }
+    }
+}
+
+@Composable
+private fun SettingSwitchRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, color = TextMain, fontSize = 14.sp, modifier = Modifier.weight(1f))
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = OnAccent,
+                checkedTrackColor = Accent,
+            ),
+        )
     }
 }
 
