@@ -178,7 +178,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             id = if (post.images.size == 1) "${source.id}:${post.slug}"
                                  else "${source.id}:${post.slug}:$idx",
                             site = source.id, postId = post.slug,
-                            postUrl = source.postUrlPrefix + post.slug,
+                            postUrl = post.postUrl.ifEmpty { source.postUrlPrefix + post.slug },
                             imageUrl = url, title = post.title, author = post.author,
                             addedAt = post.createdAtMs,
                             complete = true,
@@ -295,7 +295,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         "Состав папки (API, попытка $attempt/$attempts)…"
                     else "Собираю состав папки «${f.title.ifEmpty { f.postId }}»…"
                     full = runCatching {
-                        Harvester.harvestPostApi(appContext, source, f.postId)
+                        Harvester.harvestPostApi(appContext, source, f.postId, f.postUrl) { done, total ->
+                            detail.value = "Состав папки: $done/$total"
+                        }
                     }.getOrNull()
                     if (full != null && full.images.isNotEmpty()) break
                     if (attempt < attempts) delay(1200)
@@ -306,7 +308,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 if (st.useParser) {
                     detail.value = "API недоступен, читаю пост парсером…"
                     val dom = runCatching {
-                        Harvester.harvestPost(appContext, source, f.postUrl)
+                        Harvester.harvestPost(appContext, source, f.postUrl) { done, total ->
+                            detail.value = "Парсер: состав папки $done/$total"
+                        }
                     }.getOrNull()
                     if (dom != null && dom.images.isNotEmpty()) {
                         val existing = dao.postItems(f.site, f.postId).firstOrNull()

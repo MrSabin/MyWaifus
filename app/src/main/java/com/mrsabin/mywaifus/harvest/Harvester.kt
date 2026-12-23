@@ -2,22 +2,30 @@ package com.mrsabin.mywaifus.harvest
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.webkit.JavascriptInterface
+import android.text.Html
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import com.mrsabin.mywaifus.sources.Source
 import com.mrsabin.mywaifus.sources.SourceApi
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
+import java.text.SimpleDateFormat
 import java.time.Instant
+import java.util.Locale
+import java.util.TimeZone
 import kotlin.coroutines.resume
 
 /** Один пост из API ленты: все картинки, дата, название, автор. */
@@ -29,6 +37,8 @@ data class ApiPost(
     val author: String,
     val images: List<String>,  // полноразмерные URL (cdn.betterwaifu.com)
     val imageCount: Int,
+    /** Полный URL поста, если он не выводится из postUrlPrefix + slug (E-Hentai). */
+    val postUrl: String = "",
 ) {
     val complete: Boolean get() = images.size >= imageCount && imageCount > 0
 }
@@ -154,6 +164,9 @@ object Harvester {
         if (source.api == SourceApi.AIBOORU) {
             return harvestExploreAibooru(source, knownPostKeys, maxPosts, onProgress, log)
         }
+        if (source.api == SourceApi.EHENTAI) {
+            return harvestExploreEhentai(source, knownPostKeys, maxPosts, true, onProgress, log)
+        }
         val wv = openSession(context, source.exploreUrl)
         return try {
             // постранично читаем API до границы снапшота
@@ -255,8 +268,22 @@ object Harvester {
     private suspend fun httpGet(url: String): String? = withContext(Dispatchers.IO) {
         runCatching {
             val req = Request.Builder().url(url)
+                .header("Accept", "text/html,application/json,application/xhtml+xml,*/*;q=0.8")
+                .header("User-Agent", UA)
+                .build()
+            http.newCall(req).execute().use { r ->
+                if (!r.isSuccessful) null else r.body?.string()
+            }
+        }.getOrNull()
+    }
+
+    private suspend fun httpPostJson(url: String, json: String): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = json.toRequestBody("application/json; charset=utf-8".toMediaType())
+            val req = Request.Builder().url(url)
                 .header("Accept", "application/json")
                 .header("User-Agent", UA)
+                .post(body)
                 .build()
             http.newCall(req).execute().use { r ->
                 if (!r.isSuccessful) null else r.body?.string()
@@ -297,6 +324,288 @@ object Harvester {
         }
     }.getOrNull()
 
+    // ── Третий источник: E-Hentai ──────────────────────────────────────────
+    // Ленты-API у e-hentai нет: список галерей — HTML; официальный api.php
+    // (gdata) даёт метаданные (название, автор, дата, число страниц, обложка).
+    // API-режим = HTML ленты + gdata; парсер = HTML ленты без gdata.
+
+    private const val EH_API_URL = "https://api.e-hentai.org/api.php"
+
+    private val EH_ROW_RE = Regex("<tr[^>]*>(.*?)</tr>", RegexOption.DOT_MATCHES_ALL)
+    private val EH_GALLERY_LINK_RE = Regex("/g/(\\d+)/([0-9a-f]+)/?")
+    private val EH_GLINK_RE = Regex("<div class=\"glink\">(.*?)</div>", RegexOption.DOT_MATCHES_ALL)
+    private val EH_DATA_SRC_RE = Regex("data-src=\"([^\"]+)\"")
+    private val EH_IMG_SRC_RE = Regex("<img[^>]+src=\"(https?://[^\"]+)\"")
+    private val EH_UPLOADER_RE = Regex("/uploader/[^\"]+\">([^<]+)</a>")
+    private val EH_PAGES_RE = Regex(">(\\d+)\\s*pages<")
+
+    private data class EhentaiEntry(
+        val gid: String,
+        val token: String,
+        val title: String,
+        val author: String,
+        val cover: String,
+        val pageCount: Int,
+        val postedMs: Long,
+    )
+
+    private fun ehDecode(s: String): String = runCatching {
+        Html.fromHtml(s, Html.FROM_HTML_MODE_LEGACY).toString()
+    }.getOrDefault(s).replace('\u00A0', ' ').replace(Regex("\\s+"), " ").trim()
+
+    private fun parseEhentaiDate(raw: String?): Long {
+        val s = raw?.trim().orEmpty()
+        if (s.isEmpty()) return 0L
+        val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+            isLenient = false
+        }
+        return runCatching { fmt.parse(s)?.time ?: 0L }.getOrDefault(0L)
+    }
+
+    private fun parseEhentaiGalleryUrl(url: String): Pair<String, String>? {
+        val m = EH_GALLERY_LINK_RE.find(url) ?: return null
+        return m.groupValues[1] to m.groupValues[2]
+    }
+
+    private fun parseEhentaiListing(html: String): List<EhentaiEntry> {
+        val out = LinkedHashMap<String, EhentaiEntry>()
+        for (m in EH_ROW_RE.findAll(html)) {
+            val block = m.groupValues[1]
+            if ("/g/" !in block) continue
+            val gm = EH_GALLERY_LINK_RE.find(block) ?: continue
+            val gid = gm.groupValues[1]
+            val token = gm.groupValues[2]
+            if (out.containsKey(gid)) continue
+            val title = EH_GLINK_RE.find(block)?.groupValues?.get(1)?.let(::ehDecode).orEmpty()
+            val cover = (EH_DATA_SRC_RE.find(block)?.groupValues?.get(1)?.takeIf { it.startsWith("http") }
+                ?: EH_IMG_SRC_RE.find(block)?.groupValues?.get(1)?.takeIf { it.startsWith("http") })
+                .orEmpty()
+            val author = EH_UPLOADER_RE.find(block)?.groupValues?.get(1)?.let(::ehDecode).orEmpty()
+            val pages = EH_PAGES_RE.find(block)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+            val postedRaw = Regex("id=\"posted_${Regex.escape(gid)}\">([^<]+)<")
+                .find(block)?.groupValues?.get(1)
+            out[gid] = EhentaiEntry(
+                gid = gid, token = token, title = title, author = author,
+                cover = cover, pageCount = pages, postedMs = parseEhentaiDate(postedRaw),
+            )
+        }
+        return out.values.toList()
+    }
+
+    private fun parseEhentaiNextHref(html: String): String? {
+        val tag = Regex("<a[^>]*>").findAll(html).map { it.value }
+            .firstOrNull { "id=\"dnext\"" in it } ?: return null
+        return Regex("href=\"([^\"]+)\"").find(tag)?.groupValues?.get(1)
+            ?.replace("&amp;", "&")
+    }
+
+    private suspend fun fetchEhentaiGdata(pairs: List<Pair<String, String>>): Map<String, JSONObject>? {
+        if (pairs.isEmpty()) return emptyMap()
+        val gidlist = JSONArray()
+        pairs.forEach { (gid, token) ->
+            val item = JSONArray()
+            val num = gid.toLongOrNull()
+            if (num != null) item.put(num) else item.put(gid)
+            item.put(token)
+            gidlist.put(item)
+        }
+        val payload = JSONObject()
+            .put("method", "gdata")
+            .put("gidlist", gidlist)
+            .put("namespace", 1)
+            .toString()
+        val body = httpPostJson(EH_API_URL, payload) ?: return null
+        return runCatching {
+            val root = JSONTokener(body).nextValue() as? JSONObject ?: return null
+            if (root.has("error")) return null
+            val arr = root.optJSONArray("gmetadata") ?: return null
+            val map = linkedMapOf<String, JSONObject>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                if (o.has("error")) continue
+                val gid = o.optString("gid").ifEmpty { pairs.getOrNull(i)?.first ?: "" }
+                if (gid.isNotEmpty()) map[gid] = o
+            }
+            map
+        }.getOrNull()
+    }
+
+    private fun ehentaiApiPost(entry: EhentaiEntry, meta: JSONObject?): ApiPost {
+        val gid = entry.gid
+        val token = meta?.optString("token")?.ifEmpty { entry.token } ?: entry.token
+        val title = meta?.optString("title")?.ifEmpty { entry.title } ?: entry.title
+        val author = meta?.optString("uploader")?.ifEmpty { entry.author } ?: entry.author
+        val cover = meta?.optString("thumb")?.ifEmpty { entry.cover } ?: entry.cover
+        val count = meta?.optString("filecount")?.toIntOrNull()?.takeIf { it > 0 } ?: entry.pageCount
+        val posted = meta?.optString("posted")?.toLongOrNull()?.times(1000L)?.takeIf { it > 0 }
+            ?: entry.postedMs
+        val images = if (cover.isNotEmpty()) listOf(cover) else emptyList()
+        return ApiPost(
+            id = gid,
+            slug = gid,
+            title = title.ifEmpty { "Без названия" },
+            createdAtMs = posted,
+            author = author,
+            images = images,
+            imageCount = maxOf(count, images.size),
+            postUrl = "https://e-hentai.org/g/$gid/$token/",
+        )
+    }
+
+    private suspend fun harvestExploreEhentai(
+        source: Source,
+        knownPostKeys: Set<String>,
+        maxPosts: Int,
+        useApi: Boolean,
+        onProgress: (Int) -> Unit,
+        log: (String) -> Unit,
+    ): ApiResult {
+        val posts = mutableListOf<ApiPost>()
+        var url = source.exploreUrl
+        var pages = 0
+        var stoppedBy = "cursor_end"
+        var error: String? = null
+        val deadline = System.currentTimeMillis() + MAX_EXPLORE_MS
+        val visited = hashSetOf<String>()
+        val mode = if (useApi) "api" else "parser"
+
+        while (System.currentTimeMillis() < deadline && posts.size < maxPosts) {
+            if (!visited.add(url)) break
+            pages++
+            val html = httpGet(url)
+            if (html == null) {
+                stoppedBy = "error"
+                error = "Страница ленты e-hentai не ответила (page=$pages)"
+                break
+            }
+            val entries = parseEhentaiListing(html)
+            if (entries.isEmpty()) {
+                if (pages == 1) {
+                    stoppedBy = "error"
+                    error = "Не удалось разобрать ленту e-hentai"
+                }
+                break
+            }
+            val pagePosts: List<ApiPost> = if (useApi) {
+                val meta = fetchEhentaiGdata(entries.map { it.gid to it.token })
+                if (meta == null || meta.isEmpty()) {
+                    stoppedBy = "error"
+                    error = "API e-hentai (gdata) не ответил (page=$pages)"
+                    break
+                }
+                entries.mapNotNull { e -> meta[e.gid]?.let { ehentaiApiPost(e, it) } }
+            } else {
+                entries.map { ehentaiApiPost(e, null) }
+            }
+            val fresh = pagePosts.filter { p ->
+                p.images.isNotEmpty() && posts.none { it.slug == p.slug }
+            }
+            val hit = fresh.indexOfFirst {
+                "${source.id}:${it.slug}" in knownPostKeys || "${source.id}:${it.id}" in knownPostKeys
+            }
+            if (hit >= 0) {
+                posts.addAll(fresh.take(hit))
+                stoppedBy = "boundary"
+                onProgress(posts.size)
+                log("ehentai page=$pages got=${fresh.size} hit=$hit mode=$mode")
+                break
+            }
+            posts.addAll(fresh)
+            onProgress(posts.size)
+            log("ehentai page=$pages got=${fresh.size} total=${posts.size} mode=$mode")
+            val next = parseEhentaiNextHref(html)
+            if (next.isNullOrEmpty()) {
+                stoppedBy = "cursor_end"
+                break
+            }
+            url = next
+        }
+        android.util.Log.i("MyWaifus", "ehentai $mode: posts=${posts.size} pages=$pages stopped=$stoppedBy")
+        return ApiResult(posts, pages, stoppedBy, error)
+    }
+
+    private suspend fun harvestPostEhentaiApi(
+        postUrl: String,
+        onProgress: (Int, Int) -> Unit,
+    ): ApiPost? {
+        val ident = parseEhentaiGalleryUrl(postUrl) ?: return null
+        val gid = ident.first
+        val token = ident.second
+        val meta = fetchEhentaiGdata(listOf(gid to token))?.get(gid) ?: return null
+        val expected = meta.optString("filecount").toIntOrNull()?.takeIf { it > 0 }
+        val images = fetchEhentaiGalleryImages(gid, postUrl, expected, onProgress) ?: return null
+        if (images.isEmpty()) return null
+        val title = meta.optString("title").ifEmpty { "Без названия" }
+        val author = meta.optString("uploader")
+        val posted = meta.optString("posted").toLongOrNull()?.times(1000L) ?: 0L
+        return ApiPost(
+            id = gid,
+            slug = gid,
+            title = title,
+            createdAtMs = posted,
+            author = author,
+            images = images,
+            imageCount = maxOf(expected ?: 0, images.size),
+            postUrl = postUrl,
+        )
+    }
+
+    /** Полный состав галереи E-Hentai: страницы /s/... → <img id="img" src=...>. */
+    private suspend fun fetchEhentaiGalleryImages(
+        gid: String,
+        galleryUrl: String,
+        expectedCount: Int?,
+        onProgress: (Int, Int) -> Unit,
+    ): List<String>? {
+        val base = galleryUrl.substringBefore("?").trimEnd('/') + "/"
+        val sLinkRe = Regex("href=\"((?:https?://e-hentai\\.org)?/s/[^\"]+/${Regex.escape(gid)}-\\d+)\"")
+        val links = mutableListOf<String>()
+        var total = expectedCount ?: 0
+        var page = 0
+
+        while (page < 2000) {
+            val url = if (page == 0) base else "$base?p=$page"
+            val html = httpGet(url)
+            if (html == null) {
+                if (page == 0) return null
+                break
+            }
+            if (page == 0) {
+                Regex("of\\s+(\\d+)\\s+images").find(html)?.groupValues?.get(1)
+                    ?.toIntOrNull()?.let { total = it }
+            }
+            val found = sLinkRe.findAll(html).map { m ->
+                val href = m.groupValues[1].replace("&amp;", "&")
+                if (href.startsWith("http")) href else "https://e-hentai.org$href"
+            }.filter { it !in links }.toList()
+            links.addAll(found)
+            page++
+            if (total > 0 && links.size >= total) break
+            if (found.isEmpty()) break
+        }
+        if (links.isEmpty()) return null
+
+        val limit = if (total > 0) links.take(total) else links
+        val out = mutableListOf<String>()
+        var done = 0
+        for (chunk in limit.chunked(4)) {
+            val urls = coroutineScope {
+                chunk.map { link -> async { fetchEhentaiImageUrl(link) } }.awaitAll()
+            }
+            urls.forEach { if (!it.isNullOrEmpty()) out.add(it) }
+            done += chunk.size
+            onProgress(minOf(done, limit.size), limit.size)
+        }
+        return out.ifEmpty { null }
+    }
+
+    private suspend fun fetchEhentaiImageUrl(pageUrl: String): String? {
+        val html = httpGet(pageUrl) ?: return null
+        val tag = Regex("<img[^>]*\\bid=\"img\"[^>]*>").find(html)?.value ?: return null
+        return Regex("src=\"([^\"]+)\"").find(tag)?.groupValues?.get(1)?.replace("&amp;", "&")
+    }
+
     /**
      * Быстрый сбор: только лента до границы снапшота. У постов в ответе —
      * обложка и imageCount; полный состав догружается кнопкой «Догрузить».
@@ -334,13 +643,22 @@ object Harvester {
     }
 
     /** Полный состав одного поста: отдельный сеанс, один запрос к API. */
-    suspend fun harvestPostApi(context: Context, source: Source, slug: String): ApiPost? {
+    suspend fun harvestPostApi(
+        context: Context,
+        source: Source,
+        slug: String,
+        postUrl: String? = null,
+        onProgress: (Int, Int) -> Unit = { _, _ -> },
+    ): ApiPost? {
         if (source.api == SourceApi.AIBOORU) {
             val origin = source.exploreUrl.substringBefore("/posts")
             val body = httpGet("$origin/posts/$slug.json") ?: return null
             return runCatching {
                 (JSONTokener(body).nextValue() as? JSONObject)?.let { parseAibooruPost(it) }
             }.getOrNull()?.takeIf { it.images.isNotEmpty() }
+        }
+        if (source.api == SourceApi.EHENTAI) {
+            return harvestPostEhentaiApi(postUrl ?: (source.postUrlPrefix + slug), onProgress)
         }
         val wv = openSession(context, "https://betterwaifu.com/explore")
         return try {
@@ -441,6 +759,9 @@ object Harvester {
         onProgress: (Int) -> Unit = {},
         log: (String) -> Unit = {},
     ): ApiResult {
+        if (source.api == SourceApi.EHENTAI) {
+            return harvestExploreEhentai(source, knownPostKeys, maxPosts, false, onProgress, log)
+        }
         val wv = newWebView(context)
         return try {
             wv.settings.loadsImagesAutomatically = true
@@ -505,7 +826,19 @@ object Harvester {
 
     // ── Страница поста (для «Догрузить папку» и запасного пути) ───────────
 
-    suspend fun harvestPost(context: Context, source: Source, postUrl: String): PostContent {
+    suspend fun harvestPost(
+        context: Context,
+        source: Source,
+        postUrl: String,
+        onProgress: (Int, Int) -> Unit = { _, _ -> },
+    ): PostContent {
+        if (source.api == SourceApi.EHENTAI) {
+            val ident = parseEhentaiGalleryUrl(postUrl)
+                ?: return PostContent(emptyList(), null)
+            val images = fetchEhentaiGalleryImages(ident.first, postUrl, null, onProgress)
+                ?: emptyList()
+            return PostContent(images, null)
+        }
         val wv = newWebView(context)
         return try {
             wv.settings.loadsImagesAutomatically = true

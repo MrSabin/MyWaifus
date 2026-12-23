@@ -1,6 +1,6 @@
 # My waifus
 
-Галерея свежих изображений с сайтов с ИИ-артами. Первый источник — [betterwaifu.com/explore](https://betterwaifu.com/explore?media=img&sort=newest).
+Галерея свежих изображений с сайтов с ИИ-артами. Источники: [betterwaifu.com/explore](https://betterwaifu.com/explore?media=img&sort=newest), [aibooru.download](https://aibooru.download/), [e-hentai.org/tag/ai+generated](https://e-hentai.org/tag/ai+generated).
 
 ## Как пользоваться
 
@@ -12,7 +12,7 @@
 4. **Скачать** — картинка или вся папка сохраняются в `Downloads/MyWaifus`.
 5. Неинтересное: долгий тап — режим выбора → один или несколько → **Удалить**.
 6. Кнопка-«швабра» в шапке — убрать из базы всё, что **не** помечено «new».
-   Шестерёнка рядом — настройки сервиса: для BetterWaifu можно выбрать API/парсер и число попыток API.
+   Шестерёнка рядом — настройки сервиса: для любого источника можно выбрать API/парсер и число попыток API.
 7. При следующем входе всё оставшееся «new» становится **«не оценено»**.
 
 ## Сборка APK

@@ -5,7 +5,7 @@ package com.mrsabin.mywaifus.sources
  * URL ленты + JS-экстрактор, который исполняется в WebView
  * на уже отрисованной странице и возвращает JSON.
  */
-enum class SourceApi { BETTERWAIFU, AIBOORU }
+enum class SourceApi { BETTERWAIFU, AIBOORU, EHENTAI }
 
 data class Source(
     val id: String,
@@ -182,5 +182,15 @@ val SOURCES = listOf(
         api = SourceApi.AIBOORU,
         exploreJs = AIBOORU_EXPLORE_JS.trimIndent(),
         postJs = AIBOORU_POST_JS.trimIndent(),
+    ),
+    Source(
+        id = "ehentai",
+        name = "E-Hentai",
+        exploreUrl = "https://e-hentai.org/tag/ai+generated",
+        postUrlPrefix = "https://e-hentai.org/g/",
+        api = SourceApi.EHENTAI,
+        // E-Hentai разбирается напрямую (HTML/API), JS из WebView не нужен.
+        exploreJs = "",
+        postJs = "",
     ),
 )

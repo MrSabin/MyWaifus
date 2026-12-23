@@ -31,9 +31,24 @@ Android-приложение: сбор свежих AI-картинок с bette
 - **БД не мигрировали**: Room остаётся v4, `site` уже различает сервисы — существующая база
   сохраняется. `PostUrl` строится из `Source.postUrlPrefix`. prefs `last_refresh_<site>`.
 
+## Третий источник: E-Hentai (e-hentai.org/tag/ai+generated)
+
+- Ленты-API нет: список галерей — HTML, 25 галерей на страницу, пагинация по `#dnext`
+  (`?next=<gid>`). В строке галереи: `gid/token`, `.glink` (название), `data-src`/`src`
+  (обложка), `/uploader/` (автор), `N pages`, `#posted_<gid>` (UTC `yyyy-MM-dd HH:mm`).
+- Официальный API: `POST https://api.e-hentai.org/api.php`
+  `{"method":"gdata","gidlist":[[gid,"token"],...],"namespace":1}` → title/uploader/posted/
+  filecount/thumb/tags (до 25 за запрос). `gtoken` не нужен — token есть в ленте.
+- API-режим: HTML ленты для `gid/token` + метаданные из `gdata`; парсер: только HTML.
+  Полный состав: `/g/<gid>/<token>/?p=N` (по 20 ссылок `/s/.../<gid>-<page>`), затем
+  каждая `/s/...` → `<img id="img" src="...">` (полный CDN, до 4 запросов параллельно).
+  Ссылки CDN `hath.network` работают без Referer, но `keystamp` временный — качать лучше
+  сразу после «Догрузить».
+- `ApiPost.postUrl` хранит полный URL галереи (в БД `postUrl`), `postId` = gid.
+
 ## Настройки (шестерёнка рядом с «метлой»)
 
-- Для каждого сервиса (BetterWaifu и AIBooru): переключатели «Использовать API» /
+- Для каждого сервиса (BetterWaifu, AIBooru, E-Hentai): переключатели «Использовать API» /
   «Использовать парсер» и число попыток API (1–10, по умолчанию 3). Хранятся в prefs
   (`use_api_<site>`, `use_parser_<site>`, `api_attempts_<site>`). По умолчанию API вкл., парсер выкл.
 - Если API недоступен после N попыток: при включённом парсере — переход на парсер; иначе
