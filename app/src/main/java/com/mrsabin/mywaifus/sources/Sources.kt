@@ -5,10 +5,15 @@ package com.mrsabin.mywaifus.sources
  * URL ленты + JS-экстрактор, который исполняется в WebView
  * на уже отрисованной странице и возвращает JSON.
  */
+enum class SourceApi { BETTERWAIFU, AIBOORU }
+
 data class Source(
     val id: String,
     val name: String,
     val exploreUrl: String,
+    /** Префикс URL поста: postUrlPrefix + slug. */
+    val postUrlPrefix: String,
+    val api: SourceApi = SourceApi.BETTERWAIFU,
     /** JS со страницы ленты: карточки постов (id, img, url, title, author). */
     val exploreJs: String,
     /** JS со страницы поста: {images: [...], ageMin: n|null} — возраст поста в минутах. */
@@ -132,12 +137,50 @@ private const val BW_POST_JS = """
 })()
 """
 
+private const val AIBOORU_EXPLORE_JS = """
+(function(){
+  var out=[];
+  document.querySelectorAll('article[data-id]').forEach(function(a){
+    var id=a.getAttribute('data-id');
+    var im=a.querySelector('img');
+    var link=a.querySelector('a[href*="/posts/"]');
+    if (!id || !im) return;
+    var src=im.currentSrc||im.src||'';
+    if (!src) return;
+    out.push({id:id,img:src,url:link?link.href:'',title:'',author:'',ageMin:null});
+  });
+  return JSON.stringify({cards:out, postLinks:out.length});
+})()
+"""
+
+private const val AIBOORU_POST_JS = """
+(function(){
+  var imgs=[];
+  var im=document.querySelector('img[src*="cdn.aibooru"]');
+  var orig=document.querySelector('a[href*="cdn.aibooru"]');
+  var src=orig ? orig.href : (im ? (im.currentSrc||im.src||'') : '');
+  if (src) imgs.push(src);
+  return JSON.stringify({images:imgs, ageMin:null});
+})()
+"""
+
 val SOURCES = listOf(
     Source(
         id = "betterwaifu",
         name = "BetterWaifu",
         exploreUrl = "https://betterwaifu.com/explore?media=img&sort=newest",
+        postUrlPrefix = "https://betterwaifu.com/post/",
+        api = SourceApi.BETTERWAIFU,
         exploreJs = BW_EXPLORE_JS.trimIndent(),
         postJs = BW_POST_JS.trimIndent(),
-    )
+    ),
+    Source(
+        id = "aibooru",
+        name = "AIBooru",
+        exploreUrl = "https://aibooru.download/posts",
+        postUrlPrefix = "https://aibooru.download/posts/",
+        api = SourceApi.AIBOORU,
+        exploreJs = AIBOORU_EXPLORE_JS.trimIndent(),
+        postJs = AIBOORU_POST_JS.trimIndent(),
+    ),
 )

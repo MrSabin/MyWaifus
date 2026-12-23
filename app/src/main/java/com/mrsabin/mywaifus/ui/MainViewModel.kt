@@ -16,6 +16,7 @@ import com.mrsabin.mywaifus.util.Downloader
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -48,13 +49,31 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val items: StateFlow<List<ImageEntity>> =
         dao.all().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
-    val folders: StateFlow<List<FolderUi>> =
-        items.map { group(it) }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    /** Выбранная вкладка-сервис. По умолчанию первый источник. */
+    val selectedSite = MutableStateFlow(SOURCES.first().id)
 
-    val newCount: StateFlow<Int> = dao.countByStatus(Status.NEW)
-        .stateIn(viewModelScope, SharingStarted.Eagerly, 0)
-    val unratedCount: StateFlow<Int> = dao.countByStatus(Status.UNRATED)
-        .stateIn(viewModelScope, SharingStarted.Eagerly, 0)
+    val folders: StateFlow<List<FolderUi>> =
+        combine(items, selectedSite) { list, site ->
+            group(list.filter { it.site == site })
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val newCount: StateFlow<Int> =
+        combine(items, selectedSite) { list, site ->
+            list.count { it.site == site && it.status == Status.NEW }
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, 0)
+    val unratedCount: StateFlow<Int> =
+        combine(items, selectedSite) { list, site ->
+            list.count { it.site == site && it.status == Status.UNRATED }
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, 0)
+
+    fun selectSite(siteId: String) {
+        if (selectedSite.value == siteId) return
+        selectedSite.value = siteId
+        selected.value = emptySet()
+        if (!busy.value) {
+            detail.value = "Нажмите «Обновить», чтобы собрать новое из этого сервиса"
+        }
+    }
 
     val busy = MutableStateFlow(false)
     val detail = MutableStateFlow("Нажмите «Обновить», чтобы собрать свежие изображения")
@@ -74,8 +93,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             busy.value = true
             selected.value = emptySet()
             try {
-                val source = SOURCES.first()
-                val firstRun = prefs.lastRefreshAt == 0L
+                val source = SOURCES.first { it.id == selectedSite.value }
+                val firstRun = prefs.lastRefreshAtFor(source.id) == 0L
                 progress.value = 0f
                 detail.value = "Открываю ${source.name}…"
 
@@ -129,7 +148,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             id = if (post.images.size == 1) "${source.id}:${post.slug}"
                                  else "${source.id}:${post.slug}:$idx",
                             site = source.id, postId = post.slug,
-                            postUrl = "https://betterwaifu.com/post/${post.slug}",
+                            postUrl = source.postUrlPrefix + post.slug,
                             imageUrl = url, title = post.title, author = post.author,
                             addedAt = post.createdAtMs,
                             complete = true,
@@ -146,7 +165,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
                 dao.demoteNew(sessionStart)
                 dao.insertAll(entities)
-                prefs.lastRefreshAt = System.currentTimeMillis()
+                prefs.setLastRefreshAtFor(source.id, System.currentTimeMillis())
                 detail.value = "Готово: новых папок ${entities.map { it.postId }.distinct().size}, изображений ${entities.size}"
                 saveDebugReport(source, logs, api, posts, always = true)
             } catch (e: Exception) {

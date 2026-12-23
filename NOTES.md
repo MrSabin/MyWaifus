@@ -19,6 +19,18 @@ Android-приложение: сбор свежих AI-картинок с bette
    `site:slug` есть в БД или чёрном списке (dismissed). Удалённое никогда не возвращается.
 5. DOM-скрейпинг — запасной путь (harvestExploreDom), включается если API пуст.
 
+## Второй источник: AIBooru (aibooru.download)
+
+- Danbooru-совместимый JSON-API: `GET /posts.json?limit=20&page=N` (newest, без челленджа).
+  Пост = одна картинка; `file_url` — оригинал (cdn.aibooru.download), `large_file_url` —
+  fallback; `created_at` ISO; названия нет — берём character/artist/общие теги, автор —
+  `tag_string_artist`. Одиночный пост: `GET /posts/<id>.json`. Читаем напрямую OkHttp
+  (`SourceApi.AIBOORU`), DOM-скрейпинг — только запасной путь.
+- Вкладки сервисов в шапке (вместо заголовка My waifus); галерея, счётчики и «Обновить»
+  работают только для выбранного сервиса (`selectedSite` во ViewModel).
+- **БД не мигрировали**: Room остаётся v4, `site` уже различает сервисы — существующая база
+  сохраняется. `PostUrl` строится из `Source.postUrlPrefix`. prefs `last_refresh_<site>`.
+
 ## Ключевые решения
 
 - **Быстрый сбор без автодогрузки** (решено 22.12): обновление = только лента; у папки

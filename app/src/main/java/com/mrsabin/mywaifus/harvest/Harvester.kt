@@ -7,8 +7,13 @@ import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import com.mrsabin.mywaifus.sources.Source
+import com.mrsabin.mywaifus.sources.SourceApi
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -64,6 +69,17 @@ object Harvester {
     private const val MAX_EXPLORE_MS = 240_000L
     private const val API_PAGE_MS = 15_000L
     private const val POLL_MS = 300L
+    private const val AIBOORU_LIMIT = 20
+    private const val UA =
+        "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) " +
+            "Chrome/126.0.0.0 Mobile Safari/537.36"
+
+    private val http: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(25, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun newWebView(context: Context): WebView {
@@ -135,6 +151,9 @@ object Harvester {
         onProgress: (Int) -> Unit = {},
         log: (String) -> Unit = {},
     ): ApiResult {
+        if (source.api == SourceApi.AIBOORU) {
+            return harvestExploreAibooru(source, knownPostKeys, maxPosts, onProgress, log)
+        }
         val wv = openSession(context, source.exploreUrl)
         return try {
             // постранично читаем API до границы снапшота
@@ -183,6 +202,101 @@ object Harvester {
         }
     }
 
+    /** AIBooru (Danbooru-API): /posts.json?limit=20&page=N, напрямую через OkHttp. */
+    private suspend fun harvestExploreAibooru(
+        source: Source,
+        knownPostKeys: Set<String>,
+        maxPosts: Int,
+        onProgress: (Int) -> Unit,
+        log: (String) -> Unit,
+    ): ApiResult {
+        val origin = source.exploreUrl.substringBefore("/posts")
+        val posts = mutableListOf<ApiPost>()
+        var page = 1
+        var pages = 0
+        var stoppedBy = "cursor_end"
+        var error: String? = null
+        val deadline = System.currentTimeMillis() + MAX_EXPLORE_MS
+
+        while (System.currentTimeMillis() < deadline && posts.size < maxPosts) {
+            val url = "$origin/posts.json?limit=$AIBOORU_LIMIT&page=$page"
+            val body = httpGet(url)
+            pages++
+            if (body == null) {
+                stoppedBy = "error"
+                error = "API-страница не ответила (page=$page)"
+                break
+            }
+            val parsed = parseAibooruPage(body)
+            if (parsed == null) {
+                stoppedBy = "error"
+                error = "Не удалось разобрать ответ API"
+                break
+            }
+            val fresh = parsed.filter { p -> posts.none { it.slug == p.slug } }
+            val hit = fresh.indexOfFirst { "${source.id}:${it.slug}" in knownPostKeys }
+            if (hit >= 0) {
+                posts.addAll(fresh.take(hit))
+                stoppedBy = "boundary"
+                onProgress(posts.size)
+                log("page=$pages got=${fresh.size} total=${posts.size} boundary")
+                break
+            }
+            posts.addAll(fresh)
+            onProgress(posts.size)
+            log("page=$pages got=${fresh.size} total=${posts.size}")
+            if (parsed.size < AIBOORU_LIMIT) { stoppedBy = "cursor_end"; break }
+            page++
+        }
+        android.util.Log.i("MyWaifus", "aibooru api: posts=${posts.size} pages=$pages stopped=$stoppedBy")
+        return ApiResult(posts, pages, stoppedBy, error)
+    }
+
+    private suspend fun httpGet(url: String): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder().url(url)
+                .header("Accept", "application/json")
+                .header("User-Agent", UA)
+                .build()
+            http.newCall(req).execute().use { r ->
+                if (!r.isSuccessful) null else r.body?.string()
+            }
+        }.getOrNull()
+    }
+
+    private fun prettyTags(s: String?, max: Int): String =
+        (s ?: "").split(' ').filter { it.isNotBlank() }.take(max)
+            .joinToString(", ") { it.replace('_', ' ') }
+
+    private fun parseAibooruPost(o: JSONObject): ApiPost {
+        val id = o.opt("id")?.toString() ?: ""
+        val url = o.optString("file_url").ifEmpty { o.optString("large_file_url") }
+        val artist = prettyTags(o.optString("tag_string_artist"), 2)
+        val chars = prettyTags(o.optString("tag_string_character"), 2)
+        val title = chars.ifEmpty { artist }
+            .ifEmpty { prettyTags(o.optString("tag_string_general"), 3) }
+            .ifEmpty { "Без названия" }
+        val imgs = if (url.isNotEmpty()) listOf(url) else emptyList()
+        return ApiPost(
+            id = id,
+            slug = id,
+            title = title,
+            createdAtMs = runCatching { Instant.parse(o.optString("created_at")).toEpochMilli() }
+                .getOrDefault(0L),
+            author = artist,
+            images = imgs,
+            imageCount = imgs.size,
+        )
+    }
+
+    private fun parseAibooruPage(body: String): List<ApiPost>? = runCatching {
+        val root = JSONTokener(body).nextValue() as? JSONArray ?: return null
+        (0 until root.length()).mapNotNull { i ->
+            val o = root.optJSONObject(i) ?: return@mapNotNull null
+            parseAibooruPost(o).takeIf { it.id.isNotEmpty() && it.images.isNotEmpty() }
+        }
+    }.getOrNull()
+
     /**
      * Быстрый сбор: только лента до границы снапшота. У постов в ответе —
      * обложка и imageCount; полный состав догружается кнопкой «Догрузить».
@@ -221,6 +335,13 @@ object Harvester {
 
     /** Полный состав одного поста: отдельный сеанс, один запрос к API. */
     suspend fun harvestPostApi(context: Context, source: Source, slug: String): ApiPost? {
+        if (source.api == SourceApi.AIBOORU) {
+            val origin = source.exploreUrl.substringBefore("/posts")
+            val body = httpGet("$origin/posts/$slug.json") ?: return null
+            return runCatching {
+                (JSONTokener(body).nextValue() as? JSONObject)?.let { parseAibooruPost(it) }
+            }.getOrNull()?.takeIf { it.images.isNotEmpty() }
+        }
         val wv = openSession(context, "https://betterwaifu.com/explore")
         return try {
             fetchPostDetails(wv, slug)

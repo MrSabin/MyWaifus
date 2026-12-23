@@ -8,6 +8,7 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -45,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
+import com.mrsabin.mywaifus.sources.SOURCES
 import com.mrsabin.mywaifus.ui.FolderUi
 import com.mrsabin.mywaifus.ui.MainViewModel
 
@@ -102,6 +104,7 @@ fun Gallery(vm: MainViewModel) {
     val detail by vm.detail.collectAsState()
     val progress by vm.progress.collectAsState()
     val selected by vm.selected.collectAsState()
+    val selectedSite by vm.selectedSite.collectAsState()
     val newCount by vm.newCount.collectAsState()
     val unratedCount by vm.unratedCount.collectAsState()
     var confirmCleanup by remember { mutableStateOf(false) }
@@ -121,13 +124,47 @@ fun Gallery(vm: MainViewModel) {
                 Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    "My waifus",
-                    color = TextMain,
-                    fontSize = 26.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.5.sp,
-                )
+                if (SOURCES.size <= 1) {
+                    Text(
+                        SOURCES.first().name,
+                        color = TextMain,
+                        fontSize = 26.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.5.sp,
+                    )
+                } else {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SOURCES.forEach { s ->
+                            val active = s.id == selectedSite
+                            Column(
+                                Modifier
+                                    .clickable { vm.selectSite(s.id) }
+                                    .padding(horizontal = 10.dp, vertical = 2.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Text(
+                                    s.name,
+                                    color = if (active) TextMain else TextDim,
+                                    fontSize = 20.sp,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1,
+                                )
+                                Spacer(Modifier.height(3.dp))
+                                Box(
+                                    Modifier
+                                        .width(22.dp)
+                                        .height(3.dp)
+                                        .background(
+                                            if (active) Accent else Color.Transparent,
+                                            RoundedCornerShape(2.dp),
+                                        )
+                                )
+                            }
+                        }
+                    }
+                }
                 Spacer(Modifier.weight(1f))
                 IconButton(onClick = { confirmCleanup = true }) {
                     Icon(Icons.Default.DeleteSweep, "Очистить не новые", tint = TextDim)

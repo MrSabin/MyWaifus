@@ -28,4 +28,9 @@ class Prefs(context: Context) {
     var lastRefreshAt: Long
         get() = sp.getLong("last_refresh", 0L)
         set(v) = sp.edit().putLong("last_refresh", v).apply()
+
+    fun lastRefreshAtFor(site: String): Long = sp.getLong("last_refresh_$site", 0L)
+    fun setLastRefreshAtFor(site: String, v: Long) {
+        sp.edit().putLong("last_refresh_$site", v).apply()
+    }
 }
