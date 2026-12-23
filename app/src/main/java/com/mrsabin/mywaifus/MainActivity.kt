@@ -48,7 +48,6 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import com.mrsabin.mywaifus.sources.SOURCES
-import com.mrsabin.mywaifus.sources.SourceApi
 import com.mrsabin.mywaifus.ui.FolderUi
 import com.mrsabin.mywaifus.ui.MainViewModel
 
@@ -323,49 +322,42 @@ fun Gallery(vm: MainViewModel) {
             title = { Text("Настройки: ${src?.name ?: ""}", color = TextMain) },
             text = {
                 Column {
-                    if (src?.api == SourceApi.BETTERWAIFU) {
-                        SettingSwitchRow(
-                            label = "Использовать API",
-                            checked = settings.useApi,
-                            onCheckedChange = { vm.setUseApi(it) },
-                        )
-                        SettingSwitchRow(
-                            label = "Использовать парсер",
-                            checked = settings.useParser,
-                            onCheckedChange = { vm.setUseParser(it) },
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            "Попыток API: ${settings.apiAttempts}",
-                            color = TextMain, fontSize = 14.sp,
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            OutlinedButton(
-                                onClick = { vm.setApiAttempts(settings.apiAttempts - 1) },
-                                enabled = settings.apiAttempts > 1,
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
-                            ) { Text("−") }
-                            Spacer(Modifier.width(12.dp))
-                            Text("${settings.apiAttempts}", color = TextMain, fontWeight = FontWeight.Bold)
-                            Spacer(Modifier.width(12.dp))
-                            OutlinedButton(
-                                onClick = { vm.setApiAttempts(settings.apiAttempts + 1) },
-                                enabled = settings.apiAttempts < 10,
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
-                            ) { Text("+") }
-                        }
-                        Spacer(Modifier.height(10.dp))
-                        Text(
-                            "Если API не ответит после указанного числа попыток: при включённом парсере — переход на парсер, иначе сообщение об ошибке. Автоперехода на парсер без его включения нет.",
-                            color = TextDim, fontSize = 12.sp, lineHeight = 16.sp,
-                        )
-                    } else {
-                        Text(
-                            "Для этого сервиса используется API; дополнительных настроек нет.",
-                            color = TextDim, fontSize = 13.sp,
-                        )
+                    SettingSwitchRow(
+                        label = "Использовать API",
+                        checked = settings.useApi,
+                        onCheckedChange = { vm.setUseApi(it) },
+                    )
+                    SettingSwitchRow(
+                        label = "Использовать парсер",
+                        checked = settings.useParser,
+                        onCheckedChange = { vm.setUseParser(it) },
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "Попыток API: ${settings.apiAttempts}",
+                        color = TextMain, fontSize = 14.sp,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedButton(
+                            onClick = { vm.setApiAttempts(settings.apiAttempts - 1) },
+                            enabled = settings.apiAttempts > 1,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                        ) { Text("−") }
+                        Spacer(Modifier.width(12.dp))
+                        Text("${settings.apiAttempts}", color = TextMain, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.width(12.dp))
+                        OutlinedButton(
+                            onClick = { vm.setApiAttempts(settings.apiAttempts + 1) },
+                            enabled = settings.apiAttempts < 10,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                        ) { Text("+") }
                     }
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        "Если API не ответит после указанного числа попыток: при включённом парсере — переход на парсер, иначе сообщение об ошибке. Автоперехода на парсер без его включения нет.",
+                        color = TextDim, fontSize = 12.sp, lineHeight = 16.sp,
+                    )
                 }
             },
             confirmButton = {

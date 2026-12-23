@@ -12,7 +12,6 @@ import com.mrsabin.mywaifus.harvest.ApiPost
 import com.mrsabin.mywaifus.harvest.ApiResult
 import com.mrsabin.mywaifus.harvest.Harvester
 import com.mrsabin.mywaifus.sources.SOURCES
-import com.mrsabin.mywaifus.sources.SourceApi
 import com.mrsabin.mywaifus.util.Downloader
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -93,11 +92,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun activeSourceIsBetterWaifu(): Boolean =
-        SOURCES.firstOrNull { it.id == selectedSite.value }?.api == SourceApi.BETTERWAIFU
+    private fun activeSourceExists(): Boolean =
+        SOURCES.any { it.id == selectedSite.value }
 
     fun setUseApi(enabled: Boolean) {
-        if (!activeSourceIsBetterWaifu()) return
+        if (!activeSourceExists()) return
         val site = selectedSite.value
         val useParser = if (!enabled && !prefs.useParserFor(site)) true else prefs.useParserFor(site)
         prefs.setUseApiFor(site, enabled)
@@ -106,7 +105,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setUseParser(enabled: Boolean) {
-        if (!activeSourceIsBetterWaifu()) return
+        if (!activeSourceExists()) return
         val site = selectedSite.value
         val useApi = if (!enabled && !prefs.useApiFor(site)) true else prefs.useApiFor(site)
         prefs.setUseParserFor(site, enabled)
@@ -115,7 +114,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setApiAttempts(n: Int) {
-        if (!activeSourceIsBetterWaifu()) return
+        if (!activeSourceExists()) return
         val site = selectedSite.value
         prefs.setApiAttemptsFor(site, n)
         settings.value = loadSettings(site)
@@ -217,26 +216,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         maxPosts: Int,
         logs: MutableList<String>,
     ): ApiResult? {
-        val st = if (source.api == SourceApi.BETTERWAIFU) loadSettings(source.id)
-        else ServiceSettings()
-
-        // AIBooru: прямой API, без ретраев и настроек BetterWaifu.
-        if (source.api != SourceApi.BETTERWAIFU) {
-            var api = runCatching {
-                Harvester.harvestExplore(appContext, source, knownPostKeys, maxPosts, { n ->
-                    detail.value = "Собираю ленту: $n постов"
-                }, { l -> logs.add(l) })
-            }.getOrNull()
-            if (api == null || api.posts.isEmpty()) {
-                detail.value = "API недоступен, пробую скрейпинг…"
-                api = runCatching {
-                    Harvester.harvestExploreDom(appContext, source, knownPostKeys, maxPosts, { n ->
-                        detail.value = "Читаю ленту: $n"
-                    }, { l -> logs.add(l) })
-                }.getOrDefault(ApiResult(emptyList<ApiPost>(), 0, "error", "оба пути не сработали"))
-            }
-            return api
-        }
+        val st = loadSettings(source.id)
 
         var api: ApiResult? = null
         var lastError = "API недоступен"
@@ -305,12 +285,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             detail.value = "Собираю состав папки «${f.title.ifEmpty { f.postId }}»…"
             val source = SOURCES.first { it.id == f.site }
-            val st = if (source.api == SourceApi.BETTERWAIFU) loadSettings(source.id)
-            else ServiceSettings()
+            val st = loadSettings(source.id)
 
             var full: ApiPost? = null
-            if (source.api != SourceApi.BETTERWAIFU || st.useApi) {
-                val attempts = if (source.api == SourceApi.BETTERWAIFU) st.apiAttempts else 1
+            if (st.useApi) {
+                val attempts = st.apiAttempts
                 for (attempt in 1..attempts) {
                     detail.value = if (attempts > 1)
                         "Состав папки (API, попытка $attempt/$attempts)…"
@@ -323,7 +302,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
 
-            if ((full == null || full.images.isEmpty()) && source.api == SourceApi.BETTERWAIFU) {
+            if (full == null || full.images.isEmpty()) {
                 if (st.useParser) {
                     detail.value = "API недоступен, читаю пост парсером…"
                     val dom = runCatching {
