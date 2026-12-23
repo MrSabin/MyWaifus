@@ -1,0 +1,64 @@
+# MyWaifus — заметки по проекту (для будущих сессий)
+
+Android-приложение: сбор свежих AI-картинок с betterwaifu.com, галерея папок-постов,
+пометки new/не оценено, скачивание, удаление с «могильниками». APK собирает GitHub Actions.
+
+## Как работает сбор (важно!)
+
+1. **Единственный путь — JSON-API сайта из WebView.** Прямые запросы снаружи блокирует
+   Vercel-челлендж (429 challenge). Схема: открыть explore-страницу в WebView (челлендж
+   проходит сам, возрастной гейт — клик «Yes» через `gateJs`), затем `fetch()` из контекста
+   страницы через `window.__bwApiFetch/__bwPostFetch` + `__bwApiResult` (Harvester.kt).
+2. **Лента:** `GET /api/posts/explore?sortBy=newest&timePeriod=all&take=20&mediaType=img&cursor=…`
+   → `{posts:[…], nextCursor}`. В посте: `id` (uuid), `slug` (короткий, в URL /post/<slug>),
+   `title`, `createdAt` (ISO — настоящая дата поста!), `imageCount`, `user.username`,
+   `images[]` — **только обложка**, даже при imageCount=21!
+3. **Полный состав:** `GET /api/posts/<slug>` → `images[].image.imageUrl` (прямой CDN
+   cdn.betterwaifu.com, без подписи). Вызывается только по кнопке «Догрузить» в папке.
+4. **Граница снапшота:** страницы ленты читаются до первого поста, чей ключ
+   `site:slug` есть в БД или чёрном списке (dismissed). Удалённое никогда не возвращается.
+5. DOM-скрейпинг — запасной путь (harvestExploreDom), включается если API пуст.
+
+## Ключевые решения
+
+- **Быстрый сбор без автодогрузки** (решено 22.12): обновление = только лента; у папки
+  с imageCount>1 значок «+N» на плитке; состав — кнопка «Догрузить» в просмотрщике.
+  Автодогрузку всех постов юзер отверг («долго и не нужно»).
+- Ключи картинок: одна картинка → `site:slug`, несколько → `site:slug:idx`. Обложка = 1-я.
+- БД Room v4, `fallbackToDestructiveMigration` — смена версии СТИРАЕТ базу (сообщать юзеру).
+  Поле `totalImages` = imageCount из API, признак «есть ещё».
+- `Date.parse` ненадёжен для ISO в WebView — даты парсим в Kotlin (`Instant.parse`).
+- `evaluateJavascript` возвращает JSON-строку — разворачивать `JSONTokener` (unquote).
+- `break` нельзя внутри `?: run {}` / inline-lambda (Kotlin < 2.2). `ApiResult`/`ApiPost` —
+  top-level в Harvester.kt, не `Harvester.ApiResult`.
+- Каверы: оригинальные подписанные URL CDN не мутировать (ресайз-параметры ломают подпись).
+- signConfig объявлять ДО buildTypes в build.gradle.kts; keystore: app/mywaifus.keystore,
+  пароли mywaifus123, alias mywaifus — чтобы обновления ставились поверх.
+
+## Цикл доставки APK
+
+```
+cd /root/Projects/MyWaifus && git add -A && git commit -m "…" && git push
+gh run list --limit 1                        # запомнить run id
+gh run watch <id> --exit-status …            # в фоне
+# ПРОВЕРИТЬ status=success ДО скачивания (однажды скачали APK от failed-сборки)!
+cd /tmp/opencode && gh release download latest --repo MrSabin/MyWaifus --pattern "MyWaifus.apk" --clobber
+cp -f MyWaifus.apk /sdcard/Download/MyWaifus.apk
+```
+
+Типовые ошибки CI: одна ошибка компиляции Kotlin → `gh run view <id> --log-failed | grep -E "e: "`.
+
+## Диагностика
+
+- После КАЖДОГО обновления пишется `Download/mywaifus_debug.txt` (путь api/dom,
+  страницы, стоп-причина, счётчики, первый пост). Файл, созданный приложением, из proot
+  НЕ ЧИТАЕТСЯ (FUSE) — просить юзера скопировать в /root/Downloads или вставить текст.
+- r.jina.ai как прокси к сайту: работает через раз (Vercel checkpoint / 429). Пробовать
+  несколько раз, ответ начинается с "Title:" → отрезать до первого `{`.
+- Логи также в Logcat: `adb logcat -s MyWaifus`.
+
+## Что дальше (идеи)
+
+- Новые сайты: добавить объект в Sources.kt (exploreUrl + при необходимости свой API-путь).
+- Настройка «быстрый/полный сбор», если юзер передумает.
+- Демо-режим «Догрузить» может иногда не ответить — кнопка повторная, это норм.
