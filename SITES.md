@@ -7,7 +7,7 @@
 - **Serika Booru** — https://serika.art/ · API: https://serika.art/api-docs
   Danbooru-подобный, ~4.4 млн постов, фильтр AI-контента, публичный REST API
   (нужен ключ, 60 запросов/мин).
-- **Civitai Images** — https://civitai.com/images
+- **Civitai Images** — https://civitai.com/images — *добавлен в приложение*
   Крупная AI-галерея; API `https://civitai.com/api/v1/images` отвечает,
   NSFW-фильтр учитывается.
 - **Danbooru** — https://danbooru.donmai.us/posts?tags=ai-generated

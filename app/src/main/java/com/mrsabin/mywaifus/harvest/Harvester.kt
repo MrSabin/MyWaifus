@@ -24,6 +24,7 @@ import org.json.JSONObject
 import org.json.JSONTokener
 import java.text.SimpleDateFormat
 import java.time.Instant
+import java.net.URLEncoder
 import java.util.Locale
 import java.util.TimeZone
 import kotlin.coroutines.resume
@@ -167,6 +168,9 @@ object Harvester {
         if (source.api == SourceApi.EHENTAI) {
             return harvestExploreEhentai(source, knownPostKeys, maxPosts, true, onProgress, log)
         }
+        if (source.api == SourceApi.CIVITAI) {
+            return harvestExploreCivitai(source, knownPostKeys, maxPosts, onProgress, log)
+        }
         val wv = openSession(context, source.exploreUrl)
         return try {
             // постранично читаем API до границы снапшота
@@ -262,6 +266,97 @@ object Harvester {
             page++
         }
         android.util.Log.i("MyWaifus", "aibooru api: posts=${posts.size} pages=$pages stopped=$stoppedBy")
+        return ApiResult(posts, pages, stoppedBy, error)
+    }
+
+    // ── Четвёртый источник: Civitai ─────────────────────────────────────────
+    // Публичный API v1 без ключа: GET /api/v1/images?limit=100&nsfw=X&sort=Newest
+    // → {items:[{id,url,postId,username,baseModel,createdAt,type,nsfwLevel}], metadata.nextCursor}.
+    // В ленте каждый элемент — отдельное изображение (папка из одного); видео пропускаем.
+    // URL картинки original=true отдаёт 301 на CDN blobs-b2.civitai.com (редирект следуют
+    // и Coil, и DownloadManager). Парсер — DOM-лента civitai.com/images через WebView.
+
+    private const val CIVITAI_FEED_URL =
+        "https://civitai.com/api/v1/images?limit=100&nsfw=X&sort=Newest"
+
+    private fun parseCivitaiPage(body: String): Pair<List<ApiPost>, String?>? = runCatching {
+        val root = JSONTokener(body).nextValue() as? JSONObject ?: return null
+        val arr = root.optJSONArray("items") ?: return null
+        val out = mutableListOf<ApiPost>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            if (o.optString("type", "image") != "image") continue
+            val url = o.optString("url")
+            val id = o.optString("id")
+            if (url.isEmpty() || id.isEmpty() || id == "null") continue
+            val baseModel = o.optString("baseModel")
+            out.add(
+                ApiPost(
+                    id = id,
+                    slug = id,
+                    title = baseModel.ifEmpty { "Civitai #$id" },
+                    createdAtMs = runCatching { Instant.parse(o.optString("createdAt")).toEpochMilli() }
+                        .getOrDefault(0L),
+                    author = o.optString("username"),
+                    images = listOf(url),
+                    imageCount = 1,
+                    postUrl = "https://civitai.com/images/$id",
+                )
+            )
+        }
+        val next = root.optJSONObject("metadata")?.optString("nextCursor")
+            ?.takeIf { it.isNotEmpty() }
+        out to next
+    }.getOrNull()
+
+    private suspend fun harvestExploreCivitai(
+        source: Source,
+        knownPostKeys: Set<String>,
+        maxPosts: Int,
+        onProgress: (Int) -> Unit,
+        log: (String) -> Unit,
+    ): ApiResult {
+        val posts = mutableListOf<ApiPost>()
+        val seen = hashSetOf<String>()
+        var url = CIVITAI_FEED_URL
+        var pages = 0
+        var stoppedBy = "cursor_end"
+        var error: String? = null
+        val deadline = System.currentTimeMillis() + MAX_EXPLORE_MS
+
+        while (System.currentTimeMillis() < deadline && posts.size < maxPosts) {
+            val body = httpGet(url)
+            pages++
+            if (body == null) {
+                stoppedBy = "error"
+                error = "API-страница Civitai не ответила (page=$pages)"
+                break
+            }
+            val parsed = parseCivitaiPage(body)
+            if (parsed == null) {
+                stoppedBy = "error"
+                error = "Не удалось разобрать ответ API Civitai"
+                break
+            }
+            val fresh = parsed.first.filter { seen.add(it.slug) }
+            val hit = fresh.indexOfFirst {
+                "${source.id}:${it.slug}" in knownPostKeys || "${source.id}:${it.id}" in knownPostKeys
+            }
+            if (hit >= 0) {
+                posts.addAll(fresh.take(hit))
+                stoppedBy = "boundary"
+                onProgress(posts.size)
+                log("civitai page=$pages got=${fresh.size} hit=$hit total=${posts.size}")
+                break
+            }
+            posts.addAll(fresh)
+            onProgress(posts.size)
+            log("civitai page=$pages got=${fresh.size} total=${posts.size}")
+            val next = parsed.second
+            if (next.isNullOrEmpty()) { stoppedBy = "cursor_end"; break }
+            url = "$CIVITAI_FEED_URL&cursor=${URLEncoder.encode(next, "UTF-8")}"
+        }
+        android.util.Log.i("MyWaifus", "civitai api: posts=${posts.size} pages=$pages stopped=$stoppedBy")
         return ApiResult(posts, pages, stoppedBy, error)
     }
 
@@ -660,6 +755,11 @@ object Harvester {
         if (source.api == SourceApi.EHENTAI) {
             return harvestPostEhentaiApi(postUrl ?: (source.postUrlPrefix + slug), onProgress)
         }
+        if (source.api == SourceApi.CIVITAI) {
+            // Каждый элемент ленты Civitai — самостоятельное изображение (папка из одного),
+            // поэтому догрузка состава для него не нужна.
+            return null
+        }
         val wv = openSession(context, "https://betterwaifu.com/explore")
         return try {
             fetchPostDetails(wv, slug)
@@ -800,6 +900,7 @@ object Harvester {
                     author = c.author,
                     images = listOf(c.img),
                     imageCount = 1,
+                    postUrl = c.url.takeIf { it.startsWith("http") } ?: "",
                 )
             }
             ApiResult(

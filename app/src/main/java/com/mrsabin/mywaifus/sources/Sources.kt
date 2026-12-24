@@ -5,7 +5,7 @@ package com.mrsabin.mywaifus.sources
  * URL ленты + JS-экстрактор, который исполняется в WebView
  * на уже отрисованной странице и возвращает JSON.
  */
-enum class SourceApi { BETTERWAIFU, AIBOORU, EHENTAI }
+enum class SourceApi { BETTERWAIFU, AIBOORU, EHENTAI, CIVITAI }
 
 data class Source(
     val id: String,
@@ -164,6 +164,52 @@ private const val AIBOORU_POST_JS = """
 })()
 """
 
+private const val CIVITAI_EXPLORE_JS = """
+(function(){
+  // накапливаем карточки между опросами: лента виртуализирована и старые карточки
+  // могут выпадать из DOM при прокрутке
+  if(!window.__mwCivSeen) window.__mwCivSeen={};
+  document.querySelectorAll('a[href*="/images/"]').forEach(function(a){
+    var m=(a.getAttribute('href')||'').match(/\/images\/(\d+)/); if(!m) return;
+    var id=m[1];
+    var im=a.querySelector('img');
+    var src=im ? (im.currentSrc||im.src||'') : '';
+    if(!src){
+      var bg=a.querySelector('[style*="image.civitai.com"]');
+      if(bg){
+        var bm=(bg.getAttribute('style')||'').match(/url\(["']?([^"')]+)["']?\)/);
+        if(bm) src=bm[1];
+      }
+    }
+    if(!src || src.indexOf('image.civitai.com')<0) return;
+    src=src.replace(/\/width=\d+[^\/]*\//,'/original=true/');
+    var card=window.__mwCivSeen[id];
+    if(!card){
+      card={id:id,img:src,url:a.href.split('?')[0],title:'Civitai #'+id,author:'',ageMin:null};
+      window.__mwCivSeen[id]=card;
+    } else if(src.indexOf('original=true')>=0 && card.img.indexOf('original=true')<0){
+      card.img=src;
+    }
+  });
+  var out=[];
+  for(var k in window.__mwCivSeen) out.push(window.__mwCivSeen[k]);
+  return JSON.stringify({cards:out, postLinks:out.length});
+})()
+"""
+
+private const val CIVITAI_POST_JS = """
+(function(){
+  var imgs=[]; var seen={};
+  document.querySelectorAll('img').forEach(function(im){
+    var s=im.currentSrc||im.src||'';
+    if(s.indexOf('image.civitai.com')<0) return;
+    s=s.replace(/\/width=\d+[^\/]*\//,'/original=true/');
+    if(!seen[s]){seen[s]=1;imgs.push(s);}
+  });
+  return JSON.stringify({images:imgs, ageMin:null});
+})()
+"""
+
 val SOURCES = listOf(
     Source(
         id = "betterwaifu",
@@ -192,5 +238,14 @@ val SOURCES = listOf(
         // E-Hentai разбирается напрямую (HTML/API), JS из WebView не нужен.
         exploreJs = "",
         postJs = "",
+    ),
+    Source(
+        id = "civitai",
+        name = "Civitai",
+        exploreUrl = "https://civitai.com/images",
+        postUrlPrefix = "https://civitai.com/images/",
+        api = SourceApi.CIVITAI,
+        exploreJs = CIVITAI_EXPLORE_JS.trimIndent(),
+        postJs = CIVITAI_POST_JS.trimIndent(),
     ),
 )

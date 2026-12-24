@@ -1,6 +1,6 @@
 # My waifus
 
-Галерея свежих изображений с сайтов с ИИ-артами. Источники: [betterwaifu.com/explore](https://betterwaifu.com/explore?media=img&sort=newest), [aibooru.download](https://aibooru.download/), [e-hentai.org/tag/ai+generated](https://e-hentai.org/tag/ai+generated).
+Галерея свежих изображений с сайтов с ИИ-артами. Источники: [betterwaifu.com/explore](https://betterwaifu.com/explore?media=img&sort=newest), [aibooru.download](https://aibooru.download/), [e-hentai.org/tag/ai+generated](https://e-hentai.org/tag/ai+generated), [civitai.com/images](https://civitai.com/images).
 
 ## Как пользоваться
 

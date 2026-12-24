@@ -46,9 +46,24 @@ Android-приложение: сбор свежих AI-картинок с bette
   сразу после «Догрузить».
 - `ApiPost.postUrl` хранит полный URL галереи (в БД `postUrl`), `postId` = gid.
 
+## Четвёртый источник: Civitai (civitai.com/images)
+
+- Публичный API v1 без ключа: `GET https://civitai.com/api/v1/images?limit=100&nsfw=X&sort=Newest`
+  → `{items:[{id,url,postId,username,baseModel,createdAt,type,nsfwLevel}], metadata.nextCursor}`;
+  следующая страница — `&cursor=<nextCursor>`. `nsfw=X` отдаёт все уровни (None/Soft/Mature/X).
+- Каждый элемент ленты — отдельное изображение (папка из одного, `slug` = id картинки);
+  `type != "image"` (видео) пропускаем. Название — `baseModel` или `Civitai #<id>`,
+  автор — `username`, URL поста — `https://civitai.com/images/<id>`.
+- `url` (`image.civitai.com/.../original=true/...`) отдаёт 301 на `blobs-b2.civitai.com`;
+  Coil и DownloadManager редирект следуют, Referer не нужен. `imageId` API не ищет —
+  догрузка состава для Civitai не используется (всегда 1 картинка на папку).
+- API-режим — OkHttp `SourceApi.CIVITAI`. Парсер — WebView `civitai.com/images`:
+  `CIVITAI_EXPLORE_JS` накапливает карточки `a[href*="/images/<id>"]` в `window.__mwCivSeen`
+  (лента виртуализирована), `CIVITAI_POST_JS` — запасной разбор страницы изображения.
+
 ## Настройки (шестерёнка рядом с «метлой»)
 
-- Для каждого сервиса (BetterWaifu, AIBooru, E-Hentai): переключатели «Использовать API» /
+- Для каждого сервиса (BetterWaifu, AIBooru, E-Hentai, Civitai): переключатели «Использовать API» /
   «Использовать парсер» и число попыток API (1–10, по умолчанию 3). Хранятся в prefs
   (`use_api_<site>`, `use_parser_<site>`, `api_attempts_<site>`). По умолчанию API вкл., парсер выкл.
 - Если API недоступен после N попыток: при включённом парсере — переход на парсер; иначе
