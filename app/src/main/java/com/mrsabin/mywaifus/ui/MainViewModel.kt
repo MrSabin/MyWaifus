@@ -12,6 +12,7 @@ import com.mrsabin.mywaifus.harvest.ApiPost
 import com.mrsabin.mywaifus.harvest.ApiResult
 import com.mrsabin.mywaifus.harvest.Harvester
 import com.mrsabin.mywaifus.sources.SOURCES
+import com.mrsabin.mywaifus.sources.SourceApi
 import com.mrsabin.mywaifus.util.Downloader
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -45,6 +46,7 @@ data class ServiceSettings(
     val useApi: Boolean = true,
     val useParser: Boolean = false,
     val apiAttempts: Int = 3,
+    val civitaiTags: String = "",
 )
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
@@ -66,6 +68,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         useApi = prefs.useApiFor(site),
         useParser = prefs.useParserFor(site),
         apiAttempts = prefs.apiAttemptsFor(site),
+        civitaiTags = if (site == "civitai") prefs.civitaiTagsFor(site) else "",
     )
 
     val folders: StateFlow<List<FolderUi>> =
@@ -117,6 +120,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (!activeSourceExists()) return
         val site = selectedSite.value
         prefs.setApiAttemptsFor(site, n)
+        settings.value = loadSettings(site)
+    }
+
+    fun setCivitaiTags(value: String) {
+        if (!activeSourceExists()) return
+        val site = selectedSite.value
+        prefs.setCivitaiTagsFor(site, value)
         settings.value = loadSettings(site)
     }
 
@@ -206,6 +216,35 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Имена/ID тегов Civitai из настроек → числовые ID (с кэшем в prefs). */
+    private suspend fun resolveCivitaiTagIds(raw: String, logs: MutableList<String>): List<Long> {
+        val tokens = raw.split(',', ';', '\n').map { it.trim() }.filter { it.isNotEmpty() }
+        val out = LinkedHashSet<Long>()
+        for (token in tokens) {
+            val asId = token.toLongOrNull()
+            if (asId != null && asId > 0) {
+                out.add(asId)
+                continue
+            }
+            val key = token.lowercase()
+            val cached = prefs.civitaiTagId(key) ?: Harvester.civitaiTagFallback(key)
+            if (cached != null) {
+                if (prefs.civitaiTagId(key) == null) prefs.setCivitaiTagId(key, cached)
+                out.add(cached)
+                continue
+            }
+            val found = Harvester.lookupCivitaiTagId(key)
+            if (found != null) {
+                prefs.setCivitaiTagId(key, found)
+                out.add(found)
+            } else {
+                logs.add("civitai tag not found: $token")
+            }
+        }
+        logs.add("civitai tags: \"$raw\" -> ${out.joinToString(",")}")
+        return out.toList()
+    }
+
     /**
      * Сбор ленты с учётом настроек API/парсера.
      * Возвращает null, если API недоступен после N попыток и парсер выключен.
@@ -218,6 +257,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     ): ApiResult? {
         val st = loadSettings(source.id)
 
+        var civitaiTags: List<Long> = emptyList()
+        if (source.api == SourceApi.CIVITAI) {
+            civitaiTags = resolveCivitaiTagIds(st.civitaiTags, logs)
+            if (st.civitaiTags.isNotBlank() && civitaiTags.isEmpty()) {
+                val msg = "Civitai: теги не распознаны (${st.civitaiTags})"
+                detail.value = msg
+                saveDebugReport(source, logs, ApiResult(emptyList(), 0, "error", msg), emptyList())
+                return null
+            }
+        }
+
         var api: ApiResult? = null
         var lastError = "API недоступен"
 
@@ -227,7 +277,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     "API ${source.name}: попытка $attempt/${st.apiAttempts}…"
                 else "Открываю ${source.name} (API)…"
                 val res = runCatching {
-                    Harvester.harvestExplore(appContext, source, knownPostKeys, maxPosts, { n ->
+                    Harvester.harvestExplore(appContext, source, knownPostKeys, maxPosts, civitaiTags, { n ->
                         detail.value = "API ${source.name}: $n постов" +
                             if (st.apiAttempts > 1) " (попытка $attempt/${st.apiAttempts})" else ""
                     }, { l -> logs.add(l) })
@@ -263,7 +313,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
             detail.value = "Читаю ленту парсером…"
             api = runCatching {
-                Harvester.harvestExploreDom(appContext, source, knownPostKeys, maxPosts, { n ->
+                Harvester.harvestExploreDom(appContext, source, knownPostKeys, maxPosts, civitaiTags, { n ->
                     detail.value = "Читаю ленту: $n"
                 }, { l -> logs.add(l) })
             }.getOrDefault(ApiResult(emptyList(), 0, "error", "парсер не сработал"))

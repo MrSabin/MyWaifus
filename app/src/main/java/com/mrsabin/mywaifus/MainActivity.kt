@@ -11,6 +11,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -44,12 +45,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import com.mrsabin.mywaifus.sources.SOURCES
+import com.mrsabin.mywaifus.sources.SourceApi
 import com.mrsabin.mywaifus.ui.FolderUi
 import com.mrsabin.mywaifus.ui.MainViewModel
 
@@ -324,7 +327,7 @@ fun Gallery(vm: MainViewModel) {
             containerColor = Surface2,
             title = { Text("Настройки: ${src?.name ?: ""}", color = TextMain) },
             text = {
-                Column {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
                     SettingSwitchRow(
                         label = "Использовать API",
                         checked = settings.useApi,
@@ -355,6 +358,23 @@ fun Gallery(vm: MainViewModel) {
                             enabled = settings.apiAttempts < 10,
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
                         ) { Text("+") }
+                    }
+                    if (src?.api == SourceApi.CIVITAI) {
+                        Spacer(Modifier.height(12.dp))
+                        OutlinedTextField(
+                            value = settings.civitaiTags,
+                            onValueChange = { vm.setCivitaiTags(it) },
+                            label = { Text("Теги Civitai") },
+                            placeholder = { Text("anime, woman") },
+                            textStyle = TextStyle(color = TextMain, fontSize = 14.sp),
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "Через запятую: имена или числовые ID тегов. У изображения должны быть все указанные теги. Пустое поле — без фильтра. По умолчанию anime, woman.",
+                            color = TextDim, fontSize = 12.sp, lineHeight = 16.sp,
+                        )
                     }
                     Spacer(Modifier.height(10.dp))
                     Text(

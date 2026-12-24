@@ -159,6 +159,7 @@ object Harvester {
         source: Source,
         knownPostKeys: Set<String>,
         maxPosts: Int,
+        civitaiTagIds: List<Long> = emptyList(),
         onProgress: (Int) -> Unit = {},
         log: (String) -> Unit = {},
     ): ApiResult {
@@ -169,7 +170,7 @@ object Harvester {
             return harvestExploreEhentai(source, knownPostKeys, maxPosts, true, onProgress, log)
         }
         if (source.api == SourceApi.CIVITAI) {
-            return harvestExploreCivitai(source, knownPostKeys, maxPosts, onProgress, log)
+            return harvestExploreCivitai(source, knownPostKeys, maxPosts, civitaiTagIds, onProgress, log)
         }
         val wv = openSession(context, source.exploreUrl)
         return try {
@@ -279,6 +280,79 @@ object Harvester {
     private const val CIVITAI_FEED_URL =
         "https://civitai.com/api/v1/images?limit=100&nsfw=X&sort=Newest"
 
+    /** Частые теги изображений Civitai (ID проверены через tag.getAll) — без запроса в сеть. */
+    private val CIVITAI_TAG_FALLBACK = mapOf(
+        "anime" to 4L,
+        "woman" to 5133L,
+        "solo" to 5262L,
+        "girls" to 5212L,
+        "waifu" to 2526L,
+        "hentai" to 5218L,
+        "realistic" to 5248L,
+        "photorealistic" to 172L,
+        "3d" to 46L,
+        "illustration" to 5145L,
+        "2d" to 5158L,
+        "cartoon" to 5186L,
+        "comics" to 2397L,
+        "chibi" to 5191L,
+        "landscape" to 8363L,
+        "cat" to 5132L,
+        "nude" to 304L,
+        "nudity" to 2013L,
+        "long hair" to 5228L,
+        "outdoors" to 111763L,
+        "looking at viewer" to 115513L,
+    )
+
+    fun civitaiTagFallback(name: String): Long? =
+        CIVITAI_TAG_FALLBACK[name.trim().lowercase()]
+
+    /**
+     * Поиск ID тега изображений Civitai по имени. Официальный /api/v1/tags отдаёт
+     * только теги моделей без ID, поэтому используем tRPC сайта tag.getAll —
+     * без логина, но с браузерными Referer/Origin.
+     */
+    suspend fun lookupCivitaiTagId(name: String): Long? {
+        val input = JSONObject()
+            .put(
+                "json",
+                JSONObject()
+                    .put("limit", 10)
+                    .put("entityType", JSONArray().put("Image"))
+                    .put("query", name)
+                    .put("include", JSONArray().put("nsfwLevel")),
+            )
+            .toString()
+        val url = "https://civitai.com/api/trpc/tag.getAll?input=" +
+            URLEncoder.encode(input, "UTF-8")
+        val body = httpGet(
+            url,
+            mapOf(
+                "Referer" to "https://civitai.com/images",
+                "Origin" to "https://civitai.com",
+                "Accept" to "application/json",
+            ),
+        ) ?: return null
+        return runCatching {
+            val root = JSONTokener(body).nextValue() as? JSONObject ?: return@runCatching null
+            val items = root.optJSONObject("result")?.optJSONObject("data")
+                ?.optJSONObject("json")?.optJSONArray("items") ?: return@runCatching null
+            var found: Long? = null
+            for (i in 0 until items.length()) {
+                val o = items.optJSONObject(i) ?: continue
+                if (o.optString("name").equals(name, ignoreCase = true)) {
+                    val id = o.optLong("id")
+                    if (id > 0) {
+                        found = id
+                        break
+                    }
+                }
+            }
+            found
+        }.getOrNull()
+    }
+
     private fun parseCivitaiPage(body: String): Pair<List<ApiPost>, String?>? = runCatching {
         val root = JSONTokener(body).nextValue() as? JSONObject ?: return null
         val arr = root.optJSONArray("items") ?: return null
@@ -313,16 +387,23 @@ object Harvester {
         source: Source,
         knownPostKeys: Set<String>,
         maxPosts: Int,
+        tagIds: List<Long>,
         onProgress: (Int) -> Unit,
         log: (String) -> Unit,
     ): ApiResult {
+        // tags — серверный фильтр Civitai: числовые ID через запятую, логика «все теги».
+        val feedUrl = buildString {
+            append(CIVITAI_FEED_URL)
+            if (tagIds.isNotEmpty()) append("&tags=").append(tagIds.joinToString(","))
+        }
         val posts = mutableListOf<ApiPost>()
         val seen = hashSetOf<String>()
-        var url = CIVITAI_FEED_URL
+        var url = feedUrl
         var pages = 0
         var stoppedBy = "cursor_end"
         var error: String? = null
         val deadline = System.currentTimeMillis() + MAX_EXPLORE_MS
+        if (tagIds.isNotEmpty()) log("civitai filter tags=${tagIds.joinToString(",")}")
 
         while (System.currentTimeMillis() < deadline && posts.size < maxPosts) {
             val body = httpGet(url)
@@ -354,18 +435,25 @@ object Harvester {
             log("civitai page=$pages got=${fresh.size} total=${posts.size}")
             val next = parsed.second
             if (next.isNullOrEmpty()) { stoppedBy = "cursor_end"; break }
-            url = "$CIVITAI_FEED_URL&cursor=${URLEncoder.encode(next, "UTF-8")}"
+            url = "$feedUrl&cursor=${URLEncoder.encode(next, "UTF-8")}"
         }
-        android.util.Log.i("MyWaifus", "civitai api: posts=${posts.size} pages=$pages stopped=$stoppedBy")
+        android.util.Log.i(
+            "MyWaifus",
+            "civitai api: posts=${posts.size} pages=$pages stopped=$stoppedBy tags=${tagIds.joinToString(",")}",
+        )
         return ApiResult(posts, pages, stoppedBy, error)
     }
 
-    private suspend fun httpGet(url: String): String? = withContext(Dispatchers.IO) {
+    private suspend fun httpGet(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+    ): String? = withContext(Dispatchers.IO) {
         runCatching {
-            val req = Request.Builder().url(url)
+            val builder = Request.Builder().url(url)
                 .header("Accept", "text/html,application/json,application/xhtml+xml,*/*;q=0.8")
                 .header("User-Agent", UA)
-                .build()
+            headers.forEach { (k, v) -> builder.header(k, v) }
+            val req = builder.build()
             http.newCall(req).execute().use { r ->
                 if (!r.isSuccessful) null else r.body?.string()
             }
@@ -710,9 +798,11 @@ object Harvester {
         source: Source,
         knownPostKeys: Set<String>,
         maxPosts: Int,
+        civitaiTagIds: List<Long> = emptyList(),
         onProgress: (Int) -> Unit = {},
         log: (String) -> Unit = {},
-    ): ApiResult = harvestExploreApi(context, source, knownPostKeys, maxPosts, onProgress, log)
+    ): ApiResult =
+        harvestExploreApi(context, source, knownPostKeys, maxPosts, civitaiTagIds, onProgress, log)
 
     /** Открыть сайт в WebView: челлендж + возрастной гейт, готовый сеанс. */
     private suspend fun openSession(context: Context, url: String): WebView {
@@ -856,12 +946,16 @@ object Harvester {
         source: Source,
         knownPostKeys: Set<String>,
         maxPosts: Int,
+        civitaiTagIds: List<Long> = emptyList(),
         onProgress: (Int) -> Unit = {},
         log: (String) -> Unit = {},
     ): ApiResult {
         if (source.api == SourceApi.EHENTAI) {
             return harvestExploreEhentai(source, knownPostKeys, maxPosts, false, onProgress, log)
         }
+        val exploreUrl = if (source.api == SourceApi.CIVITAI && civitaiTagIds.isNotEmpty())
+            source.exploreUrl + "?tags=" + civitaiTagIds.joinToString(",")
+        else source.exploreUrl
         val wv = newWebView(context)
         return try {
             wv.settings.loadsImagesAutomatically = true
@@ -873,7 +967,7 @@ object Harvester {
                     view.evaluateJavascript(gateJs, null)
                 }
             }
-            wv.loadUrl(source.exploreUrl, mapOf("Accept-Language" to "en-US,en;q=0.9"))
+            wv.loadUrl(exploreUrl, mapOf("Accept-Language" to "en-US,en;q=0.9"))
             val start = System.currentTimeMillis()
             var maxSeen = 0
             var stable = 0

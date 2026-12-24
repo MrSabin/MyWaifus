@@ -50,4 +50,22 @@ class Prefs(context: Context) {
     fun setApiAttemptsFor(site: String, v: Int) {
         sp.edit().putInt("api_attempts_$site", v.coerceIn(1, 10)).apply()
     }
+
+    // Civitai: теги фильтра ленты (через запятую: имена или числовые ID).
+    fun civitaiTagsFor(site: String): String =
+        sp.getString("civitai_tags_$site", DEFAULT_CIVITAI_TAGS) ?: DEFAULT_CIVITAI_TAGS
+    fun setCivitaiTagsFor(site: String, v: String) {
+        sp.edit().putString("civitai_tags_$site", v).apply()
+    }
+
+    // Кэш ID тегов Civitai: имя -> числовой ID.
+    fun civitaiTagId(name: String): Long? =
+        sp.getLong("civitai_tag_id_$name", -1L).takeIf { it >= 0L }
+    fun setCivitaiTagId(name: String, id: Long) {
+        sp.edit().putLong("civitai_tag_id_$name", id).apply()
+    }
+
+    companion object {
+        const val DEFAULT_CIVITAI_TAGS = "anime, woman"
+    }
 }

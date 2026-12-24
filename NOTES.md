@@ -60,12 +60,25 @@ Android-приложение: сбор свежих AI-картинок с bette
 - API-режим — OkHttp `SourceApi.CIVITAI`. Парсер — WebView `civitai.com/images`:
   `CIVITAI_EXPLORE_JS` накапливает карточки `a[href*="/images/<id>"]` в `window.__mwCivSeen`
   (лента виртуализирована), `CIVITAI_POST_JS` — запасной разбор страницы изображения.
+- Фильтр тегов: `GET /api/v1/images?...&tags=<id1>,<id2>` — числовые ID тегов, логика «все
+  указанные» (AND). В DOM-режиме — `https://civitai.com/images?tags=<id1>,<id2>`. Пустое
+  поле настроек — без фильтра, по умолчанию `anime, woman` (ID 4 и 5133) — аниме-девушки,
+  NSFW+SFW вперемешку. В настройках можно указать имена или готовые ID через запятую.
+- Имена → ID: официальный `/api/v1/tags` даёт только теги моделей без ID, поэтому
+  используется tRPC сайта `GET /api/trpc/tag.getAll?input={"json":{"limit":10,"entityType":
+  ["Image"],"query":"<name>","include":["nsfwLevel"]}}` с `Referer: https://civitai.com/images`,
+  `Origin: https://civitai.com` (без логина). Ответ — `result.data.json.items[{id,name}]`.
+  Найденные ID кэшируются в prefs (`civitai_tag_id_<name>`), частые теги есть в
+  `CIVITAI_TAG_FALLBACK`. Теги есть практически у всех изображений (проверено 396/396).
 
 ## Настройки (шестерёнка рядом с «метлой»)
 
 - Для каждого сервиса (BetterWaifu, AIBooru, E-Hentai, Civitai): переключатели «Использовать API» /
   «Использовать парсер» и число попыток API (1–10, по умолчанию 3). Хранятся в prefs
   (`use_api_<site>`, `use_parser_<site>`, `api_attempts_<site>`). По умолчанию API вкл., парсер выкл.
+- Для Civitai дополнительно поле «Теги Civitai» (`civitai_tags_civitai`, по умолчанию
+  `anime, woman`): имена или ID через запятую, у изображения должны быть все теги;
+  пустое поле — без фильтра.
 - Если API недоступен после N попыток: при включённом парсере — переход на парсер; иначе
   сообщение об ошибке и остановка. Автопереход без включённого парсера запрещён.
 - Настройки применяются и к «Обновить», и к «Догрузить».
